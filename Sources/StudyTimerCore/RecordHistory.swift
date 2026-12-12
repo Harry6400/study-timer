@@ -34,5 +34,9 @@ public struct RecordHistory: Sendable {
     /// 仅在数据库提交成功后移动栈。
     public mutating func didUndo() { if let change = undoStack.popLast() { redoStack.append(change) } }
     public mutating func didRedo() { if let change = redoStack.popLast() { undoStack.append(change) } }
+    public mutating func discardChanges(for ids: Set<UUID>) {
+        undoStack.removeAll { ids.contains($0.id) }
+        redoStack.removeAll { ids.contains($0.id) }
+    }
     public mutating func clear() { undoStack.removeAll(); redoStack.removeAll() }
 }

@@ -47,6 +47,10 @@ public struct Backup: Codable, Sendable {
         if let through = timer.savedThrough {
             guard through.timeIntervalSince1970.isFinite, through <= upperBound else { throw StudyError.invalidBackup }
         }
+        if let pausedAt = timer.pausedAt {
+            guard timer.status == .paused, pausedAt.timeIntervalSince1970.isFinite,
+                  pausedAt <= upperBound else { throw StudyError.invalidBackup }
+        }
         if let start = timer.activeStart {
             guard start.timeIntervalSince1970.isFinite, let checkpoint = timer.checkpoint, start <= checkpoint else { throw StudyError.invalidBackup }
         }
@@ -129,9 +133,13 @@ public final class HistoryStore {
     private func bind(_ value: String, at index: Int32, to statement: OpaquePointer) {
         _ = value.withCString { sqlite3_bind_text(statement, index, $0, -1, transient) }
     }
-    private func transaction(_ operation: () throws -> Void) throws {
+    private func transaction<Result>(_ operation: () throws -> Result) throws -> Result {
         try execute("BEGIN IMMEDIATE")
-        do { try operation(); try execute("COMMIT") }
+        do {
+            let result = try operation()
+            try execute("COMMIT")
+            return result
+        }
         catch { try? execute("ROLLBACK"); throw error }
     }
     private func write(_ interval: StudyInterval) throws {
@@ -149,11 +157,40 @@ public final class HistoryStore {
         defer { sqlite3_finalize(s) }; bind(text, at: 1, to: s)
         guard sqlite3_step(s) == SQLITE_DONE else { throw error() }
     }
-    public func save(_ update: TimerUpdate) throws {
+    @discardableResult public func save(_ update: TimerUpdate, clearingShortIntervalsThrough cutoff: Date? = nil) throws -> [UUID] {
         try transaction {
             if let interval = update.interval, interval.duration > 0 { try write(interval) }
+            let removed = try cutoff.map { try deleteShortIntervals(endingBy: $0) } ?? []
             try write(update.state)
+            return removed
         }
+    }
+
+    public func clearShortIntervals(endingBy cutoff: Date, startingAt start: Date? = nil,
+                                    matching confirmed: Set<UUID>? = nil) throws -> [UUID] {
+        try transaction { try deleteShortIntervals(endingBy: cutoff, startingAt: start, matching: confirmed) }
+    }
+
+    private func deleteShortIntervals(endingBy cutoff: Date, startingAt start: Date? = nil,
+                                      matching confirmed: Set<UUID>? = nil) throws -> [UUID] {
+        let s = try statement("""
+            SELECT id FROM intervals
+            WHERE end <= ?1 AND end > start AND end - start < ?2 AND (?3 IS NULL OR start >= ?3)
+            """)
+        defer { sqlite3_finalize(s) }
+        sqlite3_bind_double(s, 1, cutoff.timeIntervalSince1970)
+        sqlite3_bind_double(s, 2, StudyInterval.shortDurationLimit)
+        if let start { sqlite3_bind_double(s, 3, start.timeIntervalSince1970) }
+        var ids: [UUID] = []
+        while true {
+            let status = sqlite3_step(s)
+            if status == SQLITE_DONE { break }
+            guard status == SQLITE_ROW, let text = sqlite3_column_text(s, 0),
+                  let id = UUID(uuidString: String(cString: text)) else { throw error() }
+            if confirmed?.contains(id) ?? true { ids.append(id) }
+        }
+        for id in ids { try delete(id: id) }
+        return ids
     }
 
     private func writePending(_ entry: PendingStudyInterval) throws {
@@ -359,7 +396,7 @@ public final class HistoryStore {
         let backup = try backup.validated(now: now)
         var state = backup.timer
         if state.status == .running { state.elapsed = state.checkpointElapsed; state.status = .paused }
-        if state.target.map({ state.elapsed >= $0 }) == true { state.status = .completed }
+        if state.target.map({ state.elapsed >= $0 }) == true { state.status = .completed; state.pausedAt = nil }
         state.activeStart = nil; state.activeID = nil
         try transaction {
             try execute("DELETE FROM intervals; DELETE FROM pending_intervals")

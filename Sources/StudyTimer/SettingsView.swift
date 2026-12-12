@@ -23,6 +23,8 @@ struct SettingsView: View {
                 }
                 Toggle("始终置顶", isOn: $model.preferences.alwaysOnTop)
                 Toggle("菜单栏显示计时", isOn: $model.preferences.menuBarTimer)
+                Toggle("今日累计小框显示目标进度", isOn: $model.preferences.showFloatingGoalProgress)
+                    .help("从计时面板的“今日累计”打开小框")
             }
             Section("倒计时提醒") {
                 Toggle("一次提示音", isOn: $model.preferences.sound)

@@ -1,11 +1,13 @@
 import Foundation
 
 public struct StudyInterval: Codable, Equatable, Identifiable, Sendable {
+    public static let shortDurationLimit: TimeInterval = 60
     public var id: UUID
     public var start: Date
     public var end: Date
     public var source: String
     public var duration: TimeInterval { max(0, end.timeIntervalSince(start)) }
+    public var isShort: Bool { duration > 0 && duration < Self.shortDurationLimit }
 
     public init(id: UUID = UUID(), start: Date, end: Date, source: String = "timer") {
         self.id = id; self.start = start; self.end = end; self.source = source
@@ -46,6 +48,7 @@ public struct TimerState: Codable, Equatable, Sendable {
     /// 这次读数所属的学习日；旧数据由活动起点或检查点推断。
     public var studyDayStart: Date?
     public var pauseReason: PauseReason?
+    public var pausedAt: Date?
     public var savedThrough: Date?
     public init(target: TimeInterval? = nil) { self.target = target }
 }
@@ -94,6 +97,7 @@ public struct Preferences: Codable, Equatable, Sendable {
     public var statisticsLayout: StatisticsLayout = .timeline
     public var dailyGoalMinutes: Int = Self.defaultDailyGoalMinutes
     public var showTodayTotalOnFloatingWindow = false
+    public var showFloatingGoalProgress = false
     public var automaticBackups = true
     public var windowX: Double?
     public var windowY: Double?
@@ -107,7 +111,7 @@ public struct Preferences: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case theme, glassOpacity, alwaysOnTop, menuBarTimer, sound, notifications, statisticsLayout, showTodayTotalOnFloatingWindow
-        case windowX, windowY, windowWidth, windowHeight, automaticBackups, dailyGoalMinutes
+        case windowX, windowY, windowWidth, windowHeight, automaticBackups, dailyGoalMinutes, showFloatingGoalProgress
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -123,6 +127,7 @@ public struct Preferences: Codable, Equatable, Sendable {
             dailyGoalMinutes = minutes
         }
         showTodayTotalOnFloatingWindow = try c.decodeIfPresent(Bool.self, forKey: .showTodayTotalOnFloatingWindow) ?? false
+        showFloatingGoalProgress = try c.decodeIfPresent(Bool.self, forKey: .showFloatingGoalProgress) ?? false
         windowX = try c.decodeIfPresent(Double.self, forKey: .windowX)
         windowY = try c.decodeIfPresent(Double.self, forKey: .windowY)
         windowWidth = try c.decodeIfPresent(Double.self, forKey: .windowWidth) ?? 150
@@ -145,6 +150,13 @@ public enum StudyError: LocalizedError {
 }
 
 public enum TimeInput {
+    public static func spokenDuration(_ seconds: TimeInterval) -> String {
+        let total = Int(seconds)
+        if total == 0 { return seconds > 0 ? "不足 1 秒" : "0 秒" }
+        let units = [(total / 3600, "小时"), (total / 60 % 60, "分"), (total % 60, "秒")]
+        return units.compactMap { $0.0 > 0 ? "\($0.0) \($0.1)" : nil }.joined(separator: " ")
+    }
+
     public static func parse(_ text: String) throws -> TimeInterval? {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "：", with: ":")
@@ -166,5 +178,14 @@ public enum TimeInput {
         let total = Int(max(0, roundUp ? ceil(seconds) : floor(seconds)))
         if total < 3600 { return String(format: "%02d:%02d", total / 60, total % 60) }
         return String(format: "%02d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
+    }
+
+    public static func formatMinutes(_ seconds: TimeInterval) -> String {
+        if seconds < 60 { return "不足 1 分钟" }
+        let minutes = Int(seconds / 60)
+        let hours = minutes / 60
+        let remainder = minutes % 60
+        if hours == 0 { return "\(minutes) 分钟" }
+        return remainder == 0 ? "\(hours) 小时" : "\(hours) 小时 \(remainder) 分"
     }
 }

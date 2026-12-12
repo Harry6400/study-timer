@@ -46,6 +46,15 @@ public final class TimerEngine {
             self.state.elapsed = state.checkpointElapsed
             self.state.status = state.target.map { state.checkpointElapsed >= $0 } == true ? .completed : .paused
             self.state.activeStart = nil; self.state.activeID = nil
+        } else if state.status == .paused {
+            if let pausedAt = state.pausedAt {
+                self.state.pausedAt = min(pausedAt, time.date)
+            } else if let reason = state.pauseReason, [.manual, .sleep, .offline].contains(reason) {
+                // Old versions saved when the interval ended, but rewrote the checkpoint on quit.
+                let day = calendar.dayStart(for: time.date)
+                self.state.pausedAt = [state.savedThrough, state.checkpoint].compactMap { $0 }
+                    .first { $0 >= day && $0 <= time.date } ?? time.date
+            }
         }
         if initialUpdate == nil && self.state != state { initialUpdate = TimerUpdate(state: self.state, interval: nil) }
     }
@@ -97,6 +106,9 @@ public final class TimerEngine {
         if state.status == .running {
             state.elapsed = elapsed
             state.status = .paused
+            state.pausedAt = wall
+        } else if let pausedAt = state.pausedAt, pausedAt > wall {
+            state.pausedAt = wall
         }
         state.activeID = nil
         state.activeStart = nil
@@ -174,19 +186,23 @@ public final class TimerEngine {
         state.checkpoint = time.date; state.checkpointElapsed = state.elapsed
         anchor = time.continuousSeconds
         state.pauseReason = nil
+        state.pausedAt = nil
     }
 
     @discardableResult public func pause(reason: PauseReason? = nil) -> TimerUpdate {
         if let settled = settleDayIfNeeded() { return settled }
         let interval = liveInterval
         let current = elapsed
+        let now = time.date
         if state.status == .running {
             state.status = state.target.map { current >= $0 } == true ? .completed : .paused
-            state.elapsed = current; state.activeStart = nil; state.activeID = nil; anchor = nil
+            state.elapsed = reason == .manual && state.target == nil ? 0 : current
+            state.activeStart = nil; state.activeID = nil; anchor = nil
             state.pauseReason = state.status == .paused ? reason : nil
+            state.pausedAt = state.pauseReason == nil ? nil : now
             state.savedThrough = interval?.end ?? state.savedThrough
         }
-        state.checkpoint = time.date; state.checkpointElapsed = state.elapsed
+        state.checkpoint = now; state.checkpointElapsed = state.elapsed
         return TimerUpdate(state: state, interval: interval)
     }
 

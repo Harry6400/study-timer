@@ -53,7 +53,17 @@ private final class InstanceLock {
     @Published private(set) var canRedo = false
     @Published private(set) var lastBackup: Date?
     @Published private(set) var backupError: String?
-    @Published var message: String?
+    @Published private(set) var saveFailure: String?
+    @Published private var notice: String?
+    var message: String? {
+        get { saveFailure ?? notice }
+        set { notice = newValue }
+    }
+    var isSaving: Bool { saveFailure == nil && (!pendingWrites.isEmpty || shortCleanupPending) }
+    var committedThrough: Date? {
+        guard !isSaving, saveFailure == nil, !timerWriteBlocked else { return nil }
+        return engine.state.savedThrough
+    }
     @Published var preferences: Preferences {
         didSet {
             if let data = try? JSONEncoder().encode(preferences) { defaults.set(data, forKey: "preferences") }
@@ -74,20 +84,22 @@ private final class InstanceLock {
     private let calendarOverride: StudyCalendar?
     var now: Date { time.date }
     var studyCalendar: StudyCalendar { calendarOverride ?? StudyCalendar() }
-    private let pauseTimer = TransientPauseTimer()
+    private let pauseTimer: TransientPauseTimer
+    private var lastManualSave: (end: Date, duration: TimeInterval)?
     private var history = RecordHistory()
     private var ticker: Timer?
     private var boundaryTimer: Timer?
     private var statisticsClock: Timer?
     private var lastCheckpoint = ContinuousClock.now
     private var lastDaily = ContinuousClock.now
-    private var storageFailed = false
     private var pendingWrites: [TimerUpdate] = []
+    private var shortCleanupPending = true
     private var dailyRequested = false
     private var dailyTask: Task<Void, Never>?
 
     init(directoryOverride: URL? = nil, time: any TimeSource = SystemTimeSource(), calendar: StudyCalendar? = nil) throws {
         self.time = time; calendarOverride = calendar
+        pauseTimer = TransientPauseTimer(time: time)
         let currentCalendar = calendar ?? StudyCalendar()
         studyDay = currentCalendar.dayStart(for: time.date)
         let fallback = Bundle.main.object(forInfoDictionaryKey: "StudyTimerVerificationDirectory") as? String
@@ -123,10 +135,13 @@ private final class InstanceLock {
             settlementPending = engine.settledOnLoad
             if settlementPending { notifications?.cancel() }
             persist(update)
-        }
+        } else { persist() }
+        restorePauseReadout()
         configureTicker(); scheduleBoundary(); publishReadings(); queueDailyBackup()
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
+        let workspaceNotifications = NSWorkspace.shared.notificationCenter
+        workspaceNotifications.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        workspaceNotifications.addObserver(self, selector: #selector(screensDidSleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        workspaceNotifications.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(calendarChanged), name: NSNotification.Name.NSSystemTimeZoneDidChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(calendarChanged), name: NSNotification.Name.NSSystemClockDidChange, object: nil)
         networkMonitor?.pathUpdateHandler = { [weak self] path in
@@ -150,6 +165,15 @@ private final class InstanceLock {
     }
     var todayTotal: TimeInterval { index.total(on: now, live: engine.liveInterval) }
     var pauseElapsed: TimeInterval? { pauseTimer.elapsed }
+    var pauseReceipt: TimeInterval? {
+        guard let saved = lastManualSave, engine.state.pauseReason == .manual,
+              saved.end == committedThrough, let elapsed = pauseElapsed, elapsed < 2.5 else { return nil }
+        return saved.duration
+    }
+    var isReady: Bool {
+        let state = engine.state
+        return state.status == .paused && state.pauseReason == nil && state.elapsed == 0 && state.target == nil && state.savedThrough == nil
+    }
     var isRunning: Bool { engine.state.status == .running }
     var activeID: UUID? { engine.state.activeID }
     var timerWriteBlocked: Bool { settlementPending || clockRecoveryPending }
@@ -159,6 +183,7 @@ private final class InstanceLock {
         if settlementPending { return "日结算待保存" }
         if clockRecoveryPending { return "校时记录待保存" }
         if let reason = engine.state.pauseReason { return reason.title }
+        if isReady { return "准备开始" }
         return switch engine.state.status { case .running: "计时中"; case .paused: "已暂停"; case .completed: "已完成" }
     }
     func start(text: String) throws {
@@ -172,7 +197,7 @@ private final class InstanceLock {
         let wasRunning = isRunning
         reconcileDay()
         guard !timerWriteBlocked else { return }
-        if wasRunning && !isRunning && engine.state.pauseReason == .clockRollback { return }
+        if wasRunning && !isRunning { return }
         if isRunning {
             pauseRunning(.manual)
             return
@@ -187,6 +212,10 @@ private final class InstanceLock {
         if engine.state.status == .completed { notifications?.finished(preferences: preferences) }
         else { notifications?.cancel() }
         transition(); queueDailyBackup()
+    }
+    private func restorePauseReadout() {
+        guard engine.state.status == .paused, let start = engine.state.pausedAt else { return }
+        pauseTimer.start(since: start)
     }
     private func pauseForInterruption(_ reason: PauseReason) {
         reconcileDay()
@@ -230,7 +259,7 @@ private final class InstanceLock {
     func reminderPreferencesChanged() { scheduleReminder() }
     private func configureTicker() {
         ticker?.invalidate(); ticker = nil
-        guard isRunning || pauseTimer.isActive || !pendingWrites.isEmpty else { return }
+        guard isRunning || pauseTimer.isActive || !pendingWrites.isEmpty || shortCleanupPending else { return }
         let value = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.synchronizeTime() }
         }
@@ -283,7 +312,10 @@ private final class InstanceLock {
     }
     @discardableResult private func persist(_ update: TimerUpdate? = nil) -> Bool {
         if let update {
-            if update.isDaySettlement { settlementPending = true; pauseTimer.clear(); notifications?.cancel() }
+            if update.isDaySettlement {
+                settlementPending = true; shortCleanupPending = true
+                pauseTimer.clear(); notifications?.cancel()
+            }
             if update.clockCorrection != nil { clockRecoveryPending = true }
             pendingWrites.append(update)
         }
@@ -302,25 +334,36 @@ private final class InstanceLock {
                     history.clear(); canUndo = false; canRedo = false
                     continue
                 }
-                try store.save(next)
-                if let interval = next.interval, interval.id != activeID {
+                let cutoff = next.isDaySettlement ? studyCalendar.dayStart(for: now) : nil
+                let removed = try store.save(next, clearingShortIntervalsThrough: cutoff)
+                if let interval = next.interval, interval.id != activeID, !removed.contains(interval.id) {
                     index.replace(id: interval.id, with: interval); records = index.records
+                    if next.state.pauseReason == .manual {
+                        lastManualSave = (interval.end, interval.duration)
+                    }
                 }
+                removeShortIntervalsFromIndex(removed)
+                if cutoff != nil { shortCleanupPending = false }
                 pendingWrites.removeFirst()
             }
-            let wasBlocked = timerWriteBlocked || storageFailed
-            lastCheckpoint = .now; storageFailed = false; settlementPending = false; clockRecoveryPending = false
+            if shortCleanupPending {
+                let removed = try store.clearShortIntervals(endingBy: studyCalendar.dayStart(for: now))
+                removeShortIntervalsFromIndex(removed)
+                shortCleanupPending = false
+            }
+            let wasBlocked = timerWriteBlocked || saveFailure != nil
+            lastCheckpoint = .now; settlementPending = false; clockRecoveryPending = false
             if wasBlocked {
-                if message?.hasPrefix("凌晨4点结算尚未保存：") == true { message = nil }
-                if message?.hasPrefix("校时记录尚未保存：") == true { message = nil }
+                saveFailure = nil
                 configureTicker(); queueDailyBackup()
             }
             return true
         } catch {
-            let prefix = clockRecoveryPending ? "校时记录尚未保存：" : settlementPending ? "凌晨4点结算尚未保存：" : ""
+            let prefix = clockRecoveryPending ? "校时记录尚未保存：" : settlementPending ? "凌晨4点结算尚未保存：" :
+                shortCleanupPending ? "短时段清理尚未保存：" : ""
             let detail = prefix + error.localizedDescription
-            if !storageFailed || message != detail { message = detail }
-            storageFailed = true; configureTicker(); return false
+            if saveFailure != detail { saveFailure = detail }
+            configureTicker(); return false
         }
     }
     private func scheduleBoundary() {
@@ -333,6 +376,8 @@ private final class InstanceLock {
     }
     private func reconcileDay() {
         let wasRunning = isRunning
+        let day = studyCalendar.dayStart(for: now)
+        if day > studyDay { shortCleanupPending = true }
         let lastRecordedEnd = clockRecoveryPending ? nil : records.last?.end
         if let correction = engine.checkClock(lastRecordedEnd: lastRecordedEnd) {
             notifications?.cancel()
@@ -344,8 +389,7 @@ private final class InstanceLock {
             settlementPending = true
             pauseTimer.clear(); notifications?.cancel()
             persist(update); transition(); queueDailyBackup()
-        } else if !pendingWrites.isEmpty { persist() }
-        let day = studyCalendar.dayStart(for: now)
+        } else if !pendingWrites.isEmpty || shortCleanupPending { persist() }
         if studyDay != day { studyDay = day; queueDailyBackup() }
     }
     @objc private func calendarChanged() {
@@ -354,6 +398,7 @@ private final class InstanceLock {
         scheduleBoundary(); scheduleStatisticsClock(); publishReadings(); onUpdate?()
     }
     @objc func willSleep() { pauseForInterruption(.sleep) }
+    @objc func screensDidSleep() { pauseForInterruption(.sleep) }
     @objc func didWake() { calendarChanged(); synchronizeTime() }
     func openedStatistics() {
         synchronizeTime(); statisticsPresentation &+= 1
@@ -361,7 +406,7 @@ private final class InstanceLock {
     @discardableResult func quit() async -> Bool {
         reconcileDay()
         guard !timerWriteBlocked else { return false }
-        pauseTimer.clear(); notifications?.cancel()
+        notifications?.cancel()
         guard persist(engine.pause()) else { return false }
         ticker?.invalidate(); boundaryTimer?.invalidate(); statisticsClock?.invalidate()
         networkMonitor?.cancel()
@@ -378,6 +423,36 @@ private final class InstanceLock {
     func deleteInterval(id: UUID) async throws {
         guard let old = index.record(id: id) else { return }
         try await perform(RecordChange(before: old, after: nil), mode: 0)
+    }
+    var shortIntervalIDsToday: Set<UUID> {
+        let currentTime = now
+        let day = studyCalendar.dayStart(for: currentTime)
+        let candidates = index.intervals(on: day).compactMap { part -> UUID? in
+            guard part.id != activeID, let original = index.record(id: part.id), original.isShort,
+                  original.start >= day, original.end <= currentTime else { return nil }
+            return original.id
+        }
+        return Set(candidates)
+    }
+    func clearShortIntervals(on day: Date, confirmed: Set<UUID>) throws {
+        reconcileDay()
+        guard day == studyDay, day == studyCalendar.dayStart(for: now) else { return }
+        guard !timerWriteBlocked && pendingWrites.isEmpty else { throw StudyError.storage("计时记录尚未保存，请稍后重试") }
+        guard !isMutating else { throw StudyError.storage("正在处理上一项操作") }
+        let candidates = shortIntervalIDsToday.intersection(confirmed)
+        guard !candidates.isEmpty else { return }
+        let removed = try store.clearShortIntervals(endingBy: now, startingAt: day, matching: candidates)
+        guard !removed.isEmpty else { return }
+        removeShortIntervalsFromIndex(removed)
+        publishReadings(); onUpdate?(); queueDailyBackup()
+    }
+    private func removeShortIntervalsFromIndex(_ removed: [UUID]) {
+        guard !removed.isEmpty else { return }
+        let ids = Set(removed)
+        for id in ids { index.replace(id: id, with: nil) }
+        records = index.records
+        history.discardChanges(for: ids)
+        canUndo = history.undo != nil; canRedo = history.redo != nil
     }
     func undoRecord() async throws { if let change = history.undo { try await perform(change.reversed, mode: -1) } }
     func redoRecord() async throws { if let change = history.redo { try await perform(change, mode: 1) } }
@@ -412,7 +487,7 @@ private final class InstanceLock {
     }
     private func backupSucceeded(_ date: Date) {
         lastBackup = date; backupError = nil; defaults.set(date, forKey: "lastAutomaticBackup")
-        if message?.hasPrefix("自动备份失败：") == true { message = nil }
+        if notice?.hasPrefix("自动备份失败：") == true { notice = nil }
     }
     private func beforeChangeBackup() async throws {
         do {
@@ -432,7 +507,7 @@ private final class InstanceLock {
                 self.dailyRequested = false
                 guard self.preferences.automaticBackups else { break }
                 let backup = self.snapshot()
-                guard !self.clockRecoveryPending else { break }
+                guard !self.timerWriteBlocked && !self.shortCleanupPending else { break }
                 do { self.backupSucceeded(try await self.backups.daily(backup)) }
                 catch {
                     let detail = error.localizedDescription
@@ -472,6 +547,7 @@ private final class InstanceLock {
             settlementPending = engine.settledOnLoad
             persist(update)
         }
+        restorePauseReadout()
         history.clear(); canUndo = false; canRedo = false
         preferences = replacement.preferences
         reconcileDay(); transition(); queueDailyBackup()

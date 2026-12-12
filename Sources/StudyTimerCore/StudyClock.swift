@@ -26,10 +26,14 @@ public struct StudyClock: Sendable {
         seamAngle + offset / halfDay * 2 * .pi
     }
 
-    public func date(atAngle angle: Double, ring: Int) -> Date? {
+    public func offset(atAngle angle: Double, ring: Int) -> Double {
         let circle = 2 * Double.pi
         let phase = (angle - Self.seamAngle).truncatingRemainder(dividingBy: circle)
-        let offset = Double(ring) * Self.halfDay + (phase < 0 ? phase + circle : phase) / circle * Self.halfDay
+        return Double(ring) * Self.halfDay + (phase < 0 ? phase + circle : phase) / circle * Self.halfDay
+    }
+
+    public func date(atAngle angle: Double, ring: Int) -> Date? {
+        let offset = offset(atAngle: angle, ring: ring)
         let minute = Int(offset / 60) + 240
         let cal = calendar.calendar
         guard let civilDay = cal.date(byAdding: .day, value: minute / 1440, to: cal.startOfDay(for: day)) else { return nil }
@@ -77,6 +81,15 @@ public struct StudyClock: Sendable {
 }
 
 public extension StudyCalendar {
+    /// Keep local clock time and exact duration, including the part after midnight.
+    func moving(_ interval: StudyInterval, from day: Date, to destination: Date) -> StudyInterval {
+        let delta = calendar.dateComponents([.day], from: dayStart(for: day), to: dayStart(for: destination)).day ?? 0
+        var result = interval
+        result.start = calendar.date(byAdding: .day, value: delta, to: interval.start) ?? interval.start
+        result.end = result.start.addingTimeInterval(interval.duration)
+        return result
+    }
+
     func draft(on date: Date, at point: Date? = nil, occupied: [StudyInterval], now: Date,
                duration: TimeInterval = 1800, locked: Bool = false) -> StudyInterval? {
         let start = dayStart(for: date)

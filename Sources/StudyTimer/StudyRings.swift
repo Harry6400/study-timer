@@ -18,6 +18,8 @@ struct DayStudyRings: View {
     var onSelect: ((StudyInterval) -> Void)?
     var onVacantTime: ((Date) -> Void)?
     var onDragEnded: ((Date) -> Void)?
+    var onRecordHover: ((UUID?) -> Void)?
+    var previewAt: ((Date) -> StudyInterval?)?
 
     var body: some View {
         GeometryReader { geometry in
@@ -30,7 +32,8 @@ struct DayStudyRings: View {
                               compact: compact, activeID: activeID, liveReadout: liveReadout,
                               clockReadout: clock.day == today ? clockReadout : nil, selection: selection,
                               highlightedID: highlightedID, locksDuration: locksDuration,
-                              onSelect: onSelect, onVacantTime: onVacantTime, onDragEnded: onDragEnded)
+                              onSelect: onSelect, onVacantTime: onVacantTime, onDragEnded: onDragEnded,
+                              onRecordHover: onRecordHover, previewAt: previewAt)
                         .frame(width: size, height: size)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -69,6 +72,14 @@ private struct StudyArcStroke: View {
         return ZStack {
             path.stroke(Color.primary.opacity(selected ? 0.7 : 0.3), style: StrokeStyle(lineWidth: outerWidth, lineCap: cap))
             path.stroke(paint, style: StrokeStyle(lineWidth: lineWidth, lineCap: cap))
+            if range.upperBound - range.lowerBound < 3 * secondsPerPoint {
+                let a = StudyClock.angle(for: (range.lowerBound + range.upperBound) / 2)
+                let (red, green, blue) = StudyDayPalette.rgb(at: 4 + range.lowerBound / 3600)
+                Circle().fill(Color(red: red, green: green, blue: blue))
+                    .overlay(Circle().stroke(Color.primary.opacity(0.65), lineWidth: 1))
+                    .frame(width: selected ? 7 : 5, height: selected ? 7 : 5)
+                    .offset(x: radius * cos(a), y: radius * sin(a))
+            }
         }
     }
 }
@@ -113,8 +124,12 @@ private struct StudyRing: View {
     let onSelect: ((StudyInterval) -> Void)?
     let onVacantTime: ((Date) -> Void)?
     let onDragEnded: ((Date) -> Void)?
+    let onRecordHover: ((UUID?) -> Void)?
+    let previewAt: ((Date) -> StudyInterval?)?
     @Environment(\.colorScheme) private var colorScheme
     @State private var dragState: RingDragState?
+    @State private var vacancy: StudyInterval?
+    @State private var hoveredArc: UUID?
 
     private var lower: Double { Double(ring) * StudyClock.halfDay }
     private var upper: Double { lower + StudyClock.halfDay }
@@ -146,14 +161,27 @@ private struct StudyRing: View {
                         .contentShape(Circle().inset(by: inset).stroke(style: StrokeStyle(lineWidth: lineWidth + 14)))
                         .onTapGesture { point in
                             let angle = atan2(point.y - size / 2, point.x - size / 2)
-                            if let date = clock.date(atAngle: angle, ring: ring) { onVacantTime(date) }
+                            if let record = hit(at: angle, radius: radius) {
+                                if record.id != activeID { onSelect?(record) }
+                            } else if let date = clock.date(atAngle: angle, ring: ring) { onVacantTime(date) }
                         }
                         .accessibilityHidden(true)
+                    if let vacancy, let range = clock.clippedOffsets(vacancy, ring: ring) {
+                        ClockArc(range: range, inset: inset)
+                            .stroke(Color.accentColor.opacity(0.5), lineWidth: lineWidth)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
                 }
                 ForEach(intervals.filter { $0.id != selection?.wrappedValue.id }) { entry in
                     if let range = clock.clippedOffsets(entry, ring: ring) {
-                        recordArc(entry, range: range, radius: radius)
-                            .opacity(selection != nil ? 0.22 : highlightedID != nil && highlightedID != entry.id ? 0.5 : 1)
+                        if let draft = selection?.wrappedValue, entry.start < draft.end && entry.end > draft.start {
+                            ClockArc(range: range, inset: inset)
+                                .stroke(.red, style: StrokeStyle(lineWidth: lineWidth + 8, dash: [3, 2]))
+                                .allowsHitTesting(false).accessibilityLabel("时间冲突")
+                        } else {
+                            recordArc(entry, range: range, radius: radius)
+                                .opacity(selection != nil ? 0.22 : highlightedID != nil && highlightedID != entry.id ? 0.5 : 1)
+                        }
                     }
                 }
                 if let liveReadout {
@@ -185,7 +213,50 @@ private struct StudyRing: View {
                     endpoint(.end, date: selection.wrappedValue.end, size: size, radius: radius - 15)
                 }
             }.coordinateSpace(name: space)
+             .onContinuousHover { phase in
+                 guard onRecordHover != nil else { return }
+                 if case let .active(point) = phase {
+                     let dx = point.x - size / 2, dy = point.y - size / 2
+                     if abs(hypot(dx, dy) - radius) <= lineWidth / 2 + 7 {
+                         let angle = atan2(dy, dx)
+                         let id = hit(at: angle, radius: radius)?.id
+                         if hoveredArc != id { hoveredArc = id; onRecordHover?(id) }
+                         if id == nil, let date = clock.date(atAngle: angle, ring: ring) {
+                             if vacancy?.start != date { vacancy = previewAt?(date) }
+                         } else { vacancy = nil }
+                         return
+                     }
+                 }
+                 clearHover()
+             }
+             .onChange(of: clock.day) { _, _ in clearHover() }
+             .onChange(of: intervals) { _, _ in clearHover() }
+             .onDisappear { clearHover() }
         }
+    }
+
+    private func clearHover() {
+        vacancy = nil
+        if hoveredArc != nil { hoveredArc = nil; onRecordHover?(nil) }
+    }
+
+    private func hit(at angle: Double, radius: CGFloat) -> StudyInterval? {
+        let offset = clock.offset(atAngle: angle, ring: ring)
+        let tolerance = 3 * StudyClock.halfDay / (2 * .pi * radius)
+        var nearest: StudyInterval?
+        var distance = tolerance
+        var values = intervals
+        if let current = liveReadout?.interval { values.append(current) }
+        for item in values {
+            guard let range = clock.clippedOffsets(item, ring: ring) else { continue }
+            if offset >= range.lowerBound && offset < range.upperBound { return item }
+            let delta = abs(offset - (range.lowerBound + range.upperBound) / 2)
+            if range.upperBound - range.lowerBound <= tolerance && delta < distance {
+                nearest = item
+                distance = delta
+            }
+        }
+        return nearest
     }
 
     private func arcLayers(_ range: ClosedRange<Double>, radius: CGFloat, selected: Bool = false) -> some View {
@@ -246,14 +317,35 @@ private struct StudyRing: View {
         .accessibilityHidden(true)
     }
 
+    private var halfDayTotal: TimeInterval {
+        let calendar = clock.calendar.calendar
+        let split = calendar.date(bySettingHour: 16, minute: 0, second: 0, of: clock.day)!
+        let start = ring == 0 ? clock.day : split
+        let end = ring == 0 ? split : clock.calendar.nextDay(clock.day)
+        func duration(_ entry: StudyInterval) -> TimeInterval {
+            max(0, min(entry.end, end).timeIntervalSince(max(entry.start, start)))
+        }
+        return intervals.reduce(0) { $0 + duration($1) } + (liveReadout?.interval.map(duration) ?? 0)
+    }
+
     private func centerLabel(currentTime: String?) -> some View {
-        VStack(spacing: compact ? 3 : 6) {
-            Text(ring == 0 ? "04:00–16:00" : "16:00–次日04:00").fontWeight(.medium)
-                .lineLimit(1).minimumScaleFactor(0.75)
-            if let currentTime {
+        VStack(spacing: compact ? 2 : 4) {
+            if let vacancy {
+                Text("可补记").foregroundStyle(Color.accentColor)
+                Text("\(vacancy.start.formatted(.dateTime.hour().minute()))–\(vacancy.end.formatted(.dateTime.hour().minute()))")
+            } else {
+                Text(ring == 0 ? "04:00–16:00" : "16:00–次日04:00").fontWeight(.medium)
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                if selection == nil {
+                    Text(TimeInput.format(halfDayTotal))
+                        .font(.system(size: compact ? 11 : 16, weight: .semibold)).foregroundStyle(.primary)
+                        .accessibilityLabel("累计学习 \(TimeInput.spokenDuration(halfDayTotal))")
+                }
+            }
+            if let currentTime, vacancy == nil {
                 Text(compact ? currentTime : "当前 \(currentTime)")
-                    .font(.system(size: compact ? 10 : 14, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    .font(.system(size: compact ? 9 : 11, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("当前时间")
                     .accessibilityValue(currentTime)
@@ -379,6 +471,8 @@ struct IntervalEditor: View {
     @State private var day: Date
     let pending: PendingStudyInterval?
     @State private var error: String?
+    @State private var durationInput: String?
+    @FocusState private var editingDuration: Bool
 
     init(interval: StudyInterval, model: AppModel, pending: PendingStudyInterval? = nil) {
         self.model = model
@@ -387,8 +481,44 @@ struct IntervalEditor: View {
         _day = State(initialValue: model.studyCalendar.dayStart(for: interval.start))
     }
     private var validationError: String? {
+        if let durationInput, (try? TimeInput.parse(durationInput)) == nil {
+            return "请输入大于零的分钟数，或用 时:分:秒 输入时长。"
+        }
         do { try HistoryStore.validate(interval, against: model.liveRecords, now: model.now); return nil }
+        catch StudyError.overlapping {
+            if let conflict = model.liveRecords.first(where: {
+                $0.id != interval.id && $0.start < interval.end && interval.start < $0.end
+            }) {
+                return "与 \(conflict.start.formatted(.dateTime.month().day().hour().minute().second())) – \(conflict.end.formatted(.dateTime.hour().minute().second())) 的记录重叠"
+            }
+            return StudyError.overlapping.localizedDescription
+        }
         catch { return error.localizedDescription }
+    }
+
+    private var duration: Binding<String> {
+        Binding(get: {
+            durationInput ?? TimeInput.format(interval.duration)
+        }, set: { value in
+            durationInput = value
+            if let seconds = try? TimeInput.parse(value) {
+                interval.end = interval.start.addingTimeInterval(seconds)
+                error = nil
+            }
+        })
+    }
+
+    private func changeTime(_ value: Date, start: Bool) {
+        if start {
+            let length = interval.duration
+            interval.start = value
+            if pending != nil || value >= interval.end {
+                interval.end = value.addingTimeInterval(length)
+            }
+        } else { interval.end = value }
+        day = model.studyCalendar.dayStart(for: value.addingTimeInterval(start ? 0 : -0.001))
+        durationInput = nil
+        error = nil
     }
 
     var body: some View {
@@ -397,23 +527,51 @@ struct IntervalEditor: View {
                 Text(pending != nil ? "校对学习记录" : model.records.contains(where: { $0.id == interval.id }) ? "修改学习记录" : "补记学习记录")
                     .font(.title2.weight(.semibold))
                 Spacer()
-                Text(TimeInput.format(interval.duration)).font(.title3.weight(.semibold)).monospacedDigit()
+                HStack(spacing: 8) {
+                    Text("时长").font(.callout).foregroundStyle(.secondary)
+                    if pending == nil {
+                        TextField("时长", text: duration)
+                            .monospacedDigit().multilineTextAlignment(.center).frame(width: 96)
+                            .focused($editingDuration)
+                            .onSubmit { if validationError == nil { editingDuration = false } }
+                            .help("输入分钟数，或输入 分:秒、时:分:秒。结束时间会自动计算。")
+                            .accessibilityLabel("时长，分钟数或时分秒")
+                    } else {
+                        Label(TimeInput.format(interval.duration), systemImage: "lock")
+                            .monospacedDigit().help("校对时保留原始时长")
+                    }
+                }
             }
-            StudyDateNavigator(date: $day, now: model.now)
+            StudyDateNavigator(date: Binding(get: { day }, set: { destination in
+                interval = model.studyCalendar.moving(interval, from: day, to: destination)
+                day = destination
+                error = nil
+            }), now: model.now)
             DayStudyRings(date: day, intervals: model.liveRecords, calendar: model.studyCalendar,
                           today: model.studyDay, clockReadout: model.statisticsReadout, diameter: 270,
-                          selection: $interval, locksDuration: pending != nil, onDragEnded: { focus in
+                          selection: Binding(get: { interval }, set: { value in
+                              interval = value
+                              durationInput = nil
+                              editingDuration = false
+                              error = nil
+                          }), locksDuration: pending != nil, onDragEnded: { focus in
                 let calendar = model.studyCalendar
                 if focus < day || focus >= calendar.nextDay(day) { day = calendar.dayStart(for: focus) }
             })
             HStack(spacing: 12) {
-                timeCard("开始", date: interval.start)
+                timeCard("开始", start: true)
                 Image(systemName: "arrow.right").foregroundStyle(.tertiary)
-                timeCard("结束", date: interval.end)
+                timeCard("结束", start: false).disabled(pending != nil)
             }
             HStack {
                 if let message = validationError ?? error {
                     Text(message).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                } else if editingDuration {
+                    Text("输入分钟数、分:秒或时:分:秒，结束时间随时长变化。").font(.caption).foregroundStyle(.secondary)
+                } else if pending != nil {
+                    Text("调整开始时间或拖动整段，时长保持不变。").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("可直接输入起止时间，或输入时长自动计算结束时间。").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("取消", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.isMutating)
@@ -429,18 +587,51 @@ struct IntervalEditor: View {
                 }.keyboardShortcut(.defaultAction).disabled(validationError != nil || model.isMutating || model.timerWriteBlocked)
             }
         }.padding(28).frame(width: 680)
+            .onChange(of: editingDuration) { _, editing in
+                if !editing, let value = durationInput, (try? TimeInput.parse(value)) != nil { durationInput = nil }
+            }
             .interactiveDismissDisabled(model.isMutating)
             .onAppear { model.modalDepth += 1 }
             .onDisappear { model.modalDepth = max(0, model.modalDepth - 1) }
     }
 
-    private func timeCard(_ title: String, date: Date) -> some View {
-        HStack {
+    private func timeCard(_ title: String, start: Bool) -> some View {
+        HStack(spacing: 8) {
             Text(title).foregroundStyle(.secondary)
-            Spacer()
-            Text(date, format: .dateTime.month().day().hour().minute().second())
-                .monospacedDigit().fontWeight(.medium)
-        }.font(.callout).padding(12).frame(maxWidth: .infinity)
-            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+            IntervalDateField(title: title, date: Binding(
+                get: { start ? interval.start : interval.end },
+                set: { changeTime($0, start: start) }
+            )).fixedSize()
+        }.frame(maxWidth: .infinity)
+    }
+}
+
+// SwiftUI's macOS date picker omits seconds. AppKit supports them in the same keyboard-editable field.
+private struct IntervalDateField: NSViewRepresentable {
+    let title: String
+    @Binding var date: Date
+    @Environment(\.isEnabled) private var isEnabled
+
+    @MainActor final class Coordinator: NSObject {
+        var value: Binding<Date>
+        init(_ value: Binding<Date>) { self.value = value }
+        @objc func changed(_ picker: NSDatePicker) { value.wrappedValue = picker.dateValue }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator($date) }
+    func makeNSView(context: Context) -> NSDatePicker {
+        let field = NSDatePicker()
+        field.datePickerStyle = .textFieldAndStepper
+        field.datePickerElements = [.yearMonthDay, .hourMinuteSecond]
+        field.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        field.setAccessibilityLabel(title + "日期和时间")
+        field.target = context.coordinator
+        field.action = #selector(Coordinator.changed(_:))
+        field.isContinuous = true
+        return field
+    }
+    func updateNSView(_ field: NSDatePicker, context: Context) {
+        context.coordinator.value = $date
+        if field.dateValue != date { field.dateValue = date }
+        field.isEnabled = isEnabled
     }
 }

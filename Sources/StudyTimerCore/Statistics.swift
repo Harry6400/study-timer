@@ -5,6 +5,16 @@ public struct DayTotal: Identifiable, Sendable {
     public let seconds: TimeInterval
     public var id: Date { date }
     public var hoursLabel: String { String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), seconds / 3600) }
+    public func chartLabel(goalMinutes: Int) -> String {
+        if abs(seconds - Double(goalMinutes) * 60) <= 180 {
+            let minutes = Int(seconds / 60)
+            if minutes > 0 && minutes % 60 != 0 {
+                return minutes < 60 ? "\(minutes)m" : "\(minutes / 60)h\(minutes % 60)m"
+            }
+        }
+        if seconds > 0 && seconds < 360 { return "<0.1" }
+        return hoursLabel
+    }
 }
 
 public struct StudyCalendar: Sendable {

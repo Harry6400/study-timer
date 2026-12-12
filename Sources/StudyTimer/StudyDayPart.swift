@@ -30,7 +30,7 @@ enum StudyDayPart: Int, CaseIterable {
 }
 
 struct StudyDayParts {
-    private let bands: [(part: StudyDayPart, time: Range<Date>)]
+    let bands: [(part: StudyDayPart, time: Range<Date>)]
 
     init(clock: StudyClock) {
         let calendar = clock.calendar

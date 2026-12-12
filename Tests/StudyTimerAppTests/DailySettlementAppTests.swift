@@ -27,14 +27,14 @@ private final class ModelClock: TimeSource {
 
     @Test func wakeSettlesOldDayAndKeepsDailyBackupAndIndexConsistent() async throws {
         let dir = folder(); defer { cleanup(dir) }
-        let time = ModelClock()
+        let time = ModelClock("2026-11-10T03:59:00+08:00")
         let model = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
         let oldDay = model.studyDay, reads = model.store.fullReadCount
         try model.start(text: "0"); time.advance(5); model.checkpoint()
         time.advance(8 * 3600); model.synchronizeTime()
         #expect(!model.isRunning && model.engine.display == "00:00" && model.pauseElapsed == nil)
-        #expect(model.todayTotal == 0 && model.records.count == 1 && model.records[0].duration == 10)
-        #expect(model.total(on: oldDay) == 10 && model.store.fullReadCount == reads)
+        #expect(model.todayTotal == 0 && model.records.count == 1 && model.records[0].duration == 60)
+        #expect(model.total(on: oldDay) == 60 && model.store.fullReadCount == reads)
         #expect(!model.canUndo && !model.settlementPending)
         model.synchronizeTime(); model.checkpoint()
         #expect(model.records.count == 1)
@@ -43,7 +43,7 @@ private final class ModelClock: TimeSource {
         let files = try FileManager.default.contentsOfDirectory(at: model.backupDirectory.appendingPathComponent("每日"), includingPropertiesForKeys: nil)
         let latest = try #require(files.sorted { $0.lastPathComponent < $1.lastPathComponent }.last)
         let backup = try Backup.decode(Data(contentsOf: latest))
-        #expect(backup.intervals.count == 1 && backup.intervals[0].duration == 10)
+        #expect(backup.intervals.count == 1 && backup.intervals[0].duration == 60)
         #expect(backup.timer.elapsed == 0 && backup.timer.target == nil)
     }
 
@@ -67,6 +67,179 @@ private final class ModelClock: TimeSource {
         time.advance(5)
         #expect(await model.quit())
         #expect(try model.store.intervals().map(\.duration) == [20, 5])
+    }
+
+    @Test func manualCountUpPauseResetsReadoutAndKeepsRecordedTime() async throws {
+        let dir = folder(); defer { cleanup(dir) }
+        let time = ModelClock("2026-11-10T14:00:00+08:00")
+        let model = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
+        try model.start(text: "0"); time.advance(25); model.checkpoint()
+        time.advance(15); model.toggle()
+        let saved = try model.store.timerState()
+        #expect(saved.status == .paused && saved.pauseReason == .manual)
+        #expect(saved.elapsed == 0 && saved.checkpointElapsed == 0 && saved.savedThrough == time.date)
+        #expect(model.engine.display == "00:00" && model.todayTotal == 40)
+        #expect(try model.store.intervals().map(\.duration) == [40])
+
+        time.advance(10)
+        #expect(model.pauseElapsed == 10 && model.todayTotal == 40)
+        model.toggle(); time.advance(5)
+        #expect(model.engine.display == "00:05" && model.pauseElapsed == nil && model.todayTotal == 45)
+        model.toggle()
+        #expect(model.engine.display == "00:00" && model.pauseElapsed == 0)
+        #expect(try model.store.intervals().map(\.duration) == [40, 5])
+        #expect(await model.quit())
+    }
+
+    @Test func manualCountdownPauseResumesTheRemainingTimeAndRestartsWhenCompleted() async throws {
+        let dir = folder(); defer { cleanup(dir) }
+        let time = ModelClock("2026-11-10T14:00:00+08:00")
+        let model = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
+        try model.start(text: "5"); time.advance(100); model.toggle()
+        #expect(model.statusText == "手动暂停" && model.engine.display == "03:20")
+        time.advance(30); model.toggle()
+        #expect(model.engine.display == "03:20" && model.pauseElapsed == nil && model.todayTotal == 100)
+        time.advance(200); model.synchronizeTime()
+        #expect(model.engine.state.status == .completed && model.engine.display == "00:00")
+        #expect(try model.store.intervals().map(\.duration) == [100, 200])
+        model.toggle()
+        #expect(model.isRunning && model.engine.display == "05:00")
+        #expect(await model.quit())
+    }
+
+    @Test func screenAndSystemSleepKeepTheFirstPauseAndPreserveCountUpReadout() async throws {
+        let dir = folder(); defer { cleanup(dir) }
+        let time = ModelClock("2026-11-10T14:00:00+08:00")
+        let model = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
+        try model.start(text: "0"); time.advance(12); model.screensDidSleep()
+        time.advance(3); model.willSleep()
+        time.advance(30); model.didWake()
+        #expect(model.statusText == "休眠暂停" && model.engine.display == "00:12")
+        #expect(model.pauseElapsed == 33 && model.todayTotal == 12)
+        #expect(try model.store.intervals().map(\.duration) == [12])
+        model.toggle(); time.advance(5)
+        #expect(model.engine.display == "00:17" && model.pauseElapsed == nil && model.todayTotal == 17)
+        #expect(await model.quit())
+    }
+
+    @Test(arguments: [PauseReason.manual, .sleep])
+    func reopeningKeepsTheOriginalPauseStart(_ reason: PauseReason) async throws {
+        let dir = folder(); defer { cleanup(dir) }
+        let time = ModelClock("2026-11-10T14:00:00+08:00")
+        let pausedAt: Date
+        do {
+            let model = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
+            try model.start(text: "5"); time.advance(90)
+            if reason == .manual { model.toggle() } else { model.willSleep() }
+            pausedAt = time.date
+            #expect(model.pauseElapsed == 0)
+            time.advance(20)
+            #expect(await model.quit())
+            #expect(try model.store.timerState().pausedAt == pausedAt)
+        }
+
+        time.advance(45)
+        let model = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
+        #expect(model.engine.state.pausedAt == pausedAt && model.engine.state.pauseReason == reason)
+        #expect(model.pauseElapsed == 65 && model.engine.display == "03:30" && model.todayTotal == 90)
+        time.advance(3)
+        #expect(model.pauseElapsed == 68)
+        model.toggle()
+        #expect(model.isRunning && model.pauseElapsed == nil && model.engine.state.pausedAt == nil)
+        #expect(await model.quit())
+    }
+
+    @Test func legacyPauseUsesTheSavedIntervalEndInsteadOfTheQuitCheckpoint() async throws {
+        let dir = folder(); defer { cleanup(dir) }
+        let time = ModelClock("2026-11-10T14:00:00+08:00")
+        let pauseStart = time.date.addingTimeInterval(-180)
+        do {
+            let store = try HistoryStore(directory: dir, now: time.date)
+            var old = TimerState()
+            old.studyDayStart = calendar.dayStart(for: time.date)
+            old.pauseReason = .manual
+            old.savedThrough = pauseStart
+            old.checkpoint = time.date.addingTimeInterval(-10)
+            try store.save(TimerUpdate(state: old, interval: nil))
+        }
+        let model = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
+        #expect(model.pauseElapsed == 180 && model.statusText == "手动暂停")
+        #expect(try model.store.timerState().pausedAt == pauseStart)
+        #expect(await model.quit())
+    }
+
+    @Test func manualPauseAtBoundarySettlesWithoutStartingANewSegment() async throws {
+        let dir = folder(); defer { cleanup(dir) }
+        let time = ModelClock()
+        let model = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
+        let oldDay = model.studyDay
+        try model.start(text: "0"); time.advance(10); model.toggle()
+        #expect(model.statusText == "昨日已结算" && model.engine.display == "00:00" && model.pauseElapsed == nil)
+        #expect(model.todayTotal == 0 && model.total(on: oldDay) == 0)
+        #expect(try model.store.intervals().isEmpty)
+        model.toggle()
+        #expect(model.isRunning)
+        #expect(await model.quit())
+    }
+
+    @Test func manualShortCleanupOnlyDeletesConfirmedFullRecordsFromToday() async throws {
+        let dir = folder(); defer { cleanup(dir) }
+        let time = ModelClock("2026-11-10T14:00:00+08:00")
+        let model = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
+        let day = model.studyDay
+        let older = StudyInterval(start: day.addingTimeInterval(-120), end: day.addingTimeInterval(-90))
+        let crossing = StudyInterval(start: day.addingTimeInterval(-68), end: day.addingTimeInterval(4))
+        let minute = StudyInterval(start: day.addingTimeInterval(10), end: day.addingTimeInterval(70))
+        let short = StudyInterval(start: day.addingTimeInterval(100), end: day.addingTimeInterval(159.999))
+        let unconfirmed = StudyInterval(start: day.addingTimeInterval(180), end: day.addingTimeInterval(190))
+        for record in [older, crossing, minute, unconfirmed, short] { try await model.saveInterval(record) }
+        try model.start(text: "0"); time.advance(8); model.checkpoint()
+        let active = try #require(model.activeID)
+        let before = model.backupDirectory.appendingPathComponent("操作前")
+        let backupFiles = try FileManager.default.contentsOfDirectory(atPath: before.path).sorted()
+        #expect(model.shortIntervalIDsToday == [short.id, unconfirmed.id])
+
+        try model.clearShortIntervals(on: day, confirmed: [older.id, crossing.id, minute.id, short.id, active])
+        #expect(model.records.map(\.id) == [older.id, crossing.id, minute.id, unconfirmed.id])
+        #expect(model.todayTotal == 82 && model.activeID == active)
+        #expect(try model.store.interval(id: active)?.duration == 8)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: before.path).sorted() == backupFiles)
+        #expect(model.canUndo)
+        try await model.undoRecord()
+        #expect(try model.store.interval(id: unconfirmed.id) == nil && model.store.interval(id: short.id) == nil)
+        #expect(await model.quit())
+    }
+
+    @Test func startupAndNextSettlementClearOnlyFinishedStudyDays() async throws {
+        let dir = folder(); defer { cleanup(dir) }
+        let time = ModelClock("2026-11-10T14:00:00+08:00")
+        let day = calendar.dayStart(for: time.date)
+        let older = StudyInterval(start: day.addingTimeInterval(-86_430), end: day.addingTimeInterval(-86_400))
+        let previous = StudyInterval(start: day.addingTimeInterval(-55), end: day.addingTimeInterval(-35))
+        let minute = StudyInterval(start: day.addingTimeInterval(-180), end: day.addingTimeInterval(-120))
+        let crossing = StudyInterval(start: day.addingTimeInterval(-15), end: day.addingTimeInterval(20))
+        let today = StudyInterval(start: day.addingTimeInterval(50), end: day.addingTimeInterval(60))
+        do {
+            let store = try HistoryStore(directory: dir, now: time.date)
+            var state = TimerState()
+            state.studyDayStart = day
+            for record in [older, previous, minute, crossing, today] {
+                try store.save(TimerUpdate(state: state, interval: record))
+            }
+        }
+        let model = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
+        #expect(model.records == [minute, crossing, today] && model.todayTotal == 30)
+        #expect(model.shortIntervalIDsToday == [today.id])
+
+        time.advance(2 * 86_400)
+        model.synchronizeTime()
+        #expect(model.records == [minute] && model.todayTotal == 0)
+        let newShort = StudyInterval(start: time.date.addingTimeInterval(-30), end: time.date)
+        try await model.saveInterval(newShort)
+        try model.clearShortIntervals(on: day, confirmed: [newShort.id])
+        #expect(model.shortIntervalIDsToday == [newShort.id])
+        #expect(try model.store.intervals() == [minute, newShort])
+        #expect(await model.quit())
     }
 
     @Test func clockRollbackPreservesCountdownArchivesAndUndoesWithoutDoubleCounting() async throws {
@@ -135,7 +308,7 @@ private final class ModelClock: TimeSource {
         model.toggle()
         time.advance(20); model.synchronizeTime()
         #expect(!model.isRunning && model.engine.display == "00:00")
-        #expect(try model.store.intervals().map(\.duration) == [10])
+        #expect(try model.store.intervals().isEmpty)
         #expect(model.pendingIntervals.map(\.duration) == [30])
         #expect(await model.quit())
     }
@@ -159,17 +332,17 @@ private final class ModelClock: TimeSource {
 
     @Test func sleepAcrossFourAMKeepsOnlyTheTimeBeforeSleep() async throws {
         let dir = folder(); defer { cleanup(dir) }
-        let time = ModelClock()
+        let time = ModelClock("2026-11-10T03:58:40+08:00")
         let model = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
         let oldDay = model.studyDay
         try model.start(text: "0")
-        time.advance(5)
+        time.advance(65)
         model.willSleep()
         time.advance(60)
         model.didWake()
         #expect(!model.isRunning && model.todayTotal == 0 && model.engine.elapsed == 0)
-        #expect(model.total(on: oldDay) == 5)
-        #expect(try model.store.intervals().map(\.duration) == [5])
+        #expect(model.total(on: oldDay) == 65)
+        #expect(try model.store.intervals().map(\.duration) == [65])
         #expect(await model.quit())
     }
 
@@ -227,7 +400,9 @@ private final class ModelClock: TimeSource {
         let time = ModelClock()
         let model = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
         let manual = StudyInterval(start: time.date.addingTimeInterval(-3600), end: time.date.addingTimeInterval(-3500), source: "manual")
+        let short = StudyInterval(start: time.date.addingTimeInterval(-300), end: time.date.addingTimeInterval(-270))
         try await model.saveInterval(manual)
+        try await model.saveInterval(short)
         try model.start(text: "0"); time.advance(5); model.checkpoint()
         let id = try #require(model.activeID)
         try execute("CREATE TRIGGER reject_state BEFORE UPDATE ON metadata BEGIN SELECT RAISE(ABORT,'simulated settlement failure'); END;", in: dir)
@@ -236,6 +411,7 @@ private final class ModelClock: TimeSource {
         #expect(model.engine.display == "00:00" && model.message?.contains("结算尚未保存") == true)
         #expect(try model.store.timerState().status == .running)
         #expect(try model.store.interval(id: id)?.duration == 5) // 整个结算事务回滚。
+        #expect(try model.store.interval(id: short.id) == short)
         #expect(model.snapshot().intervals.first { $0.id == id }?.duration == 10)
         #expect(throws: (any Error).self) { try model.start(text: "0") }
         model.toggle(); model.reset()
@@ -244,11 +420,12 @@ private final class ModelClock: TimeSource {
         #expect(!(await model.quit()))
         try execute("DROP TRIGGER reject_state", in: dir)
         model.synchronizeTime(); model.synchronizeTime()
-        #expect(!model.settlementPending && model.records.count == 2 && model.canUndo)
-        #expect(try model.store.interval(id: id)?.duration == 10)
+        #expect(!model.settlementPending && model.records == [manual] && model.canUndo)
+        #expect(try model.store.interval(id: id) == nil && model.store.interval(id: short.id) == nil)
         #expect(try model.store.timerState().elapsed == 0)
         try model.start(text: "0"); time.advance(2); model.toggle()
-        #expect(model.engine.elapsed == 2 && model.records.count == 3)
+        #expect(model.engine.elapsed == 0 && model.records.count == 2)
+        #expect(model.todayTotal == 2)
         #expect(await model.quit())
     }
 
@@ -260,7 +437,7 @@ private final class ModelClock: TimeSource {
         #expect(model.pauseElapsed != nil && model.engine.state.target == 300)
         time.advance(10); model.synchronizeTime()
         #expect(model.pauseElapsed == nil && model.engine.state.target == nil && model.engine.display == "00:00")
-        #expect(model.records.count == 1 && model.records[0].duration == 5)
+        #expect(model.records.isEmpty)
         #expect(await model.quit())
     }
 

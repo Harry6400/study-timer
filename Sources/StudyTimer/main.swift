@@ -22,6 +22,7 @@ import StudyTimerCore
     private var floating: FloatingController!
     private var statusItem: NSStatusItem!
     private var pauseItem: NSMenuItem!
+    private let pauseShortcut = PauseShortcut()
     private var visibilityItem: NSMenuItem!
     private var statisticsWindow: NSWindow?
     private var settingsWindow: NSWindow?
@@ -34,7 +35,6 @@ import StudyTimerCore
     func applicationDidFinishLaunching(_ notification: Notification) {
         let verification = CommandLine.arguments.contains("--data-directory") || Bundle.main.object(forInfoDictionaryKey: "StudyTimerVerificationDirectory") != nil
         NSApp.setActivationPolicy(verification ? .regular : .accessory)
-        configureMainMenu()
         do { model = try AppModel() }
         catch {
             alert("无法打开学习记录", detail: error.localizedDescription); NSApp.terminate(nil); return
@@ -46,12 +46,14 @@ import StudyTimerCore
         if CommandLine.arguments.contains("--resume-after-update"), model.engine.state.status == .paused {
             model.resumeAfterUpdate()
         }
+        pauseShortcut.register { [weak self] in self?.toggle() }
+        configureMainMenu()
         floating = FloatingController(model: model)
         floating.showStatistics = { [weak self] in self?.showStatistics() }
         floating.showSettings = { [weak self] in self?.showSettings() }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
-        pauseItem = item("继续计时", action: #selector(toggle), menu: menu, shortcut: "P")
+        pauseItem = item(pauseMenuTitle("继续计时"), action: #selector(toggle), menu: menu)
         visibilityItem = item("隐藏悬浮窗", action: #selector(toggleVisibility), menu: menu)
         menu.addItem(.separator())
         _ = item("学习统计…", action: #selector(showStatistics), menu: menu, shortcut: "1")
@@ -65,14 +67,17 @@ import StudyTimerCore
     }
     private func item(_ title: String, action: Selector, menu: NSMenu, shortcut: String = "") -> NSMenuItem {
         let value = NSMenuItem(title: title, action: action, keyEquivalent: shortcut)
-        if shortcut == "P" { value.keyEquivalent = "p"; value.keyEquivalentModifierMask = [.command, .shift] }
         value.target = self; menu.addItem(value); return value
+    }
+    private func pauseMenuTitle(_ title: String) -> String {
+        let hint = pauseShortcut.isRegistered ? PauseShortcut.label : "快捷键不可用"
+        return "\(title)（\(hint)）"
     }
     private func configureMainMenu() {
         let main = NSMenu()
         let appItem = NSMenuItem(), appMenu = NSMenu(title: "学习计时器")
         _ = item("设置…", action: #selector(showSettings), menu: appMenu, shortcut: ",")
-        _ = item("暂停／继续计时", action: #selector(toggle), menu: appMenu, shortcut: "P")
+        _ = item(pauseMenuTitle("暂停／继续计时"), action: #selector(toggle), menu: appMenu)
         appMenu.addItem(.separator())
         _ = item("退出学习计时器", action: #selector(quit), menu: appMenu, shortcut: "q")
         appItem.submenu = appMenu; main.addItem(appItem)
@@ -101,7 +106,8 @@ import StudyTimerCore
         if statusItem.button?.title != title { statusItem.button?.title = title }
         if lastStatus != model.statusText {
             statusItem.button?.toolTip = "学习计时器 · \(model.statusText)"
-            pauseItem.title = model.isRunning ? "暂停计时" : model.engine.state.status == .completed ? "重新开始" : "继续计时"
+            let pauseTitle = model.isReady ? "开始正计时" : model.isRunning ? "暂停计时" : model.engine.state.status == .completed ? "重新开始" : "继续计时"
+            pauseItem.title = pauseMenuTitle(pauseTitle)
             lastStatus = model.statusText
         }
         if lastVisibility != floating.panel.isVisible {
@@ -109,7 +115,7 @@ import StudyTimerCore
             lastVisibility = floating.panel.isVisible
         }
     }
-    @objc private func toggle() { if model.shortcutEnabled { model.toggle() } }
+    @objc private func toggle() { if !terminationStarted && model.shortcutEnabled { model.toggle() } }
     @objc func undo(_ sender: Any?) { recordHistory(undo: true) }
     @objc func redo(_ sender: Any?) { recordHistory(undo: false) }
     private func recordHistory(undo: Bool) {
@@ -140,6 +146,7 @@ import StudyTimerCore
         return .terminateLater
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationWillTerminate(_ notification: Notification) { pauseShortcut.unregister() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         floating.panel.orderFrontRegardless(); update(); return true
     }

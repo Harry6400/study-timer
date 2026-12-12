@@ -7,6 +7,7 @@ struct StudyCalendarView: View {
     @Binding var selection: Date
     var compact: Bool
     var now: Date
+    var metrics: ((Date) -> (seconds: TimeInterval, count: Int, goal: Int))?
     var onChoose: (() -> Void)?
     @State private var month: Date
     @State private var page = CalendarPage.days
@@ -23,8 +24,11 @@ struct StudyCalendarView: View {
     private var gap: CGFloat { compact ? 2 : 4 }
     private var contentWidth: CGFloat { cell * 7 + gap * 6 }
 
-    init(selection: Binding<Date>, compact: Bool = false, now: Date = Date(), onChoose: (() -> Void)? = nil) {
+    init(selection: Binding<Date>, compact: Bool = false, now: Date = Date(),
+         metrics: ((Date) -> (seconds: TimeInterval, count: Int, goal: Int))? = nil,
+         onChoose: (() -> Void)? = nil) {
         _selection = selection; self.compact = compact; self.now = now; self.onChoose = onChoose
+        self.metrics = metrics
         let calendar = StudyCalendar()
         let selected = min(calendar.dateAtFour(on: selection.wrappedValue), calendar.dayStart(for: now))
         _month = State(initialValue: calendar.monthStart(containing: selected))
@@ -126,6 +130,12 @@ struct StudyCalendarView: View {
         let inMonth = calendar.calendar.isDate(day, equalTo: month, toGranularity: .month)
         let disabled = day > today
         let focused = keyboardFocus && calendar.calendar.isDate(day, inSameDayAs: focusedDay)
+        let values = disabled ? nil : metrics?(day)
+        let progress = values.map { $0.seconds / (60 * Double($0.goal)) } ?? 0
+        let heat = progress > 0 && inMonth ? Color.teal.opacity(0.10 + 0.30 * min(1, progress)) : .clear
+        let summary = values.map {
+            "\(TimeInput.format($0.seconds)) · \($0.count) 段\(progress >= 1 ? " · 已达标" : "")"
+        } ?? ""
         return Button { choose(day) } label: {
             Text("\(calendar.calendar.component(.day, from: day))")
                 .font(.system(size: compact ? 12 : 14, weight: selected || current ? .semibold : .regular)).monospacedDigit()
@@ -133,7 +143,14 @@ struct StudyCalendarView: View {
                 .frame(width: cell, height: cell)
                 .background {
                     RoundedRectangle(cornerRadius: compact ? 6 : 8)
-                        .fill(selected ? Color.accentColor : Color.primary.opacity(hoveredDay == day && !disabled ? 0.08 : 0))
+                        .fill(selected ? Color.accentColor : heat)
+                        .overlay(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hoveredDay == day && !disabled ? 0.08 : 0)))
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if progress >= 1 {
+                        Image(systemName: "checkmark").font(.system(size: 7, weight: .bold))
+                            .foregroundStyle(selected ? Color.white : .primary).padding(2)
+                    }
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: compact ? 6 : 8)
@@ -143,7 +160,9 @@ struct StudyCalendarView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 6))
         }.buttonStyle(.plain).disabled(disabled)
             .onHover { hoveredDay = $0 && !disabled ? day : nil }
+            .help(summary)
             .accessibilityLabel(day.formatted(.dateTime.year().month().day().weekday()))
+            .accessibilityValue(summary)
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

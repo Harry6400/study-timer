@@ -12,6 +12,11 @@ private struct IntervalDraft: Identifiable {
     var id: UUID { entry.id }
 }
 
+private struct ShortIntervalConfirmation {
+    let day: Date
+    let ids: Set<UUID>
+}
+
 struct StatisticsView: View {
     @ObservedObject var model: AppModel
     @State private var selection = StatisticsSelection(today: StudyCalendar().dayStart(for: Date()))
@@ -21,10 +26,13 @@ struct StatisticsView: View {
     @State private var editor: IntervalDraft?
     @State private var selectedRecord: UUID?
     @State private var hoveredRecord: UUID?
+    @State private var ringRecord: UUID?
     @State private var showsPending = false
     @State private var deleting: StudyInterval?
+    @State private var shortIntervalConfirmation: ShortIntervalConfirmation?
     @State private var error: String?
     @State private var showsDailyGoal = false
+    @State private var showsAnalysis = false
     private let teal = Color(red: 0.18, green: 0.65, blue: 0.57)
     private var studyCalendar: StudyCalendar { model.studyCalendar }
     private var date: Date { selection.date }
@@ -70,10 +78,15 @@ struct StatisticsView: View {
             showToday()
         }
         .onChange(of: deleting != nil) { _, presented in model.modalDepth = max(0, model.modalDepth + (presented ? 1 : -1)) }
+        .onChange(of: shortIntervalConfirmation != nil) { _, presented in
+            model.modalDepth = max(0, model.modalDepth + (presented ? 1 : -1))
+        }
         .onChange(of: error != nil) { _, presented in model.modalDepth = max(0, model.modalDepth + (presented ? 1 : -1)) }
         .onChange(of: detailDate) { _, _ in
             selectedRecord = nil
             hoveredRecord = nil
+            ringRecord = nil
+            shortIntervalConfirmation = nil
         }
         .sheet(item: $editor) { draft in IntervalEditor(interval: draft.entry, model: model, pending: draft.pending) }
         .alert("删除这段学习记录？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
@@ -87,6 +100,18 @@ struct StatisticsView: View {
                 }
                 deleting = nil
             }
+        }
+        .alert("清除今天不足 1 分钟的时段？",
+               isPresented: Binding(get: { shortIntervalConfirmation != nil },
+                                    set: { if !$0 { shortIntervalConfirmation = nil } }),
+               presenting: shortIntervalConfirmation) { confirmation in
+            Button("取消", role: .cancel) {}
+            Button("清除", role: .destructive) {
+                do { try model.clearShortIntervals(on: confirmation.day, confirmed: confirmation.ids) }
+                catch { self.error = error.localizedDescription }
+            }
+        } message: { confirmation in
+            Text("将删除今天已保存的 \(confirmation.ids.count) 段短时段。此操作不可撤销。")
         }
         .alert("无法修改记录", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("好") { error = nil }
@@ -130,10 +155,18 @@ struct StatisticsView: View {
                 if model.isVerification { Text("隔离验证记录") }
                 if !model.pendingIntervals.isEmpty { pendingButton }
                 Spacer()
+                if isTimeline && detailDate == model.studyDay {
+                    let ids = model.shortIntervalIDsToday
+                    Button("清除不足 1 分钟") {
+                        shortIntervalConfirmation = ShortIntervalConfirmation(day: detailDate, ids: ids)
+                    }
+                    .disabled(ids.isEmpty || model.isMutating || model.timerWriteBlocked)
+                }
                 Text("\(entries.count) 段学习记录")
             }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 24).padding(.vertical, 9)
         }
         .onChange(of: model.studyDay) { old, today in
+            shortIntervalConfirmation = nil
             hoveredDate = nil
             selection.dayChanged(from: old, to: today)
         }
@@ -155,28 +188,57 @@ struct StatisticsView: View {
 
     private func timelineLayout(now: Date) -> some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("当日学习").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 14) {
+                Text(date == model.studyDay ? "今日学习" : "当日学习").foregroundStyle(.secondary)
                 liveContent(days: [date]) { _, live in
-                    Text(TimeInput.format(model.total(on: date, live: live)))
-                        .font(.system(size: 29, weight: .semibold, design: .rounded)).monospacedDigit()
-                        .minimumScaleFactor(0.7).lineLimit(1)
+                    let seconds = model.total(on: date, live: live)
+                    let goal = Double(model.preferences.dailyGoalMinutes) * 60
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(TimeInput.format(seconds))
+                            .font(.system(size: 32, weight: .semibold, design: .rounded)).monospacedDigit()
+                            .minimumScaleFactor(0.7).lineLimit(1)
+                        ProgressView(value: min(1, seconds / goal)).tint(teal)
+                            .accessibilityLabel("每日目标进度")
+                        HStack {
+                            Text("目标 \(TimeInput.formatMinutes(goal))")
+                            Spacer(minLength: 3)
+                            Text(seconds >= goal ? "已达标" : "还差 \(TimeInput.format(goal - seconds, roundUp: true))")
+                                .foregroundStyle(seconds >= goal ? Color.primary : .secondary)
+                        }.font(.caption).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+                    }
                 }
                 Divider()
-                StudyCalendarView(selection: dateBinding, compact: true, now: now)
+                liveContent(days: [model.studyDay]) { current, live in
+                    StudyCalendarView(selection: dateBinding, compact: true, now: current, metrics: { day in
+                        (model.total(on: day, live: live), model.entries(on: day, live: live).count,
+                         model.preferences.dailyGoalMinutes)
+                    })
+                }
+                HStack(spacing: 4) {
+                    Text("少")
+                    ForEach(1...4, id: \.self) { step in
+                        RoundedRectangle(cornerRadius: 2).fill(Color.teal.opacity(Double(step) * 0.1))
+                            .frame(width: 12, height: 10)
+                    }
+                    Text("多")
+                    Spacer()
+                    Label("达标", systemImage: "checkmark")
+                }.font(.caption).foregroundStyle(.secondary)
                 Spacer()
+                dailyGoalButton.controlSize(.small)
             }.padding(16).frame(width: 240).background(.quaternary.opacity(0.25))
             Divider()
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Text("学习时间轴").font(.title3.weight(.semibold))
                     Spacer()
-                    Text(date.formatted(.dateTime.month().day().weekday())).foregroundStyle(.secondary)
+                    Text("悬停查看时段，点击空白环段补记").font(.caption).foregroundStyle(.secondary)
                 }
                 DayStudyRings(date: date, intervals: model.entries(on: date), calendar: studyCalendar,
                               today: model.studyDay, clockReadout: model.statisticsReadout, activeID: model.activeID,
                               liveReadout: model.liveAffects([date]) ? model.statisticsReadout : nil,
-                              highlightedID: highlightedRecord, onSelect: editRecord, onVacantTime: addRecord(at:))
+                              highlightedID: highlightedRecord, onSelect: editRecord, onVacantTime: addRecord(at:),
+                              onRecordHover: { ringRecord = $0 }, previewAt: previewRecord)
                 recordTable
             }.padding(.horizontal, 24).padding(.vertical, 18)
         }
@@ -189,7 +251,7 @@ struct StatisticsView: View {
             let chartHeight = min(220, max(120, contentHeight * 0.32))
             let detailHeight = max(0, contentHeight - 64 - chartHeight - 37)
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
+                HStack {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(totalTitle).foregroundStyle(.secondary)
                         liveContent(days: days) { _, live in
@@ -198,13 +260,7 @@ struct StatisticsView: View {
                         }
                     }
                     Spacer()
-                    dailyGoalButton
-                    if trendPeriod == .week {
-                        Picker("周趋势范围", selection: $weekWindow) {
-                            Text("近7天").tag(WeekWindow.recent)
-                            Text("当周").tag(WeekWindow.current)
-                        }.pickerStyle(.segmented).labelsHidden().frame(width: 154)
-                    }
+                    trendTools(days)
                 }.frame(height: 64)
                 liveContent(days: days) { current, live in
                     chart(data: model.totals(on: days, live: live), now: current)
@@ -229,12 +285,41 @@ struct StatisticsView: View {
                                       diameter: min(130, max(96, detailHeight - 66)),
                                       activeID: model.activeID,
                                       liveReadout: model.liveAffects([detailDate]) ? model.statisticsReadout : nil,
-                                      highlightedID: highlightedRecord, onSelect: editRecord, onVacantTime: addRecord(at:))
+                                      highlightedID: highlightedRecord, onSelect: editRecord, onVacantTime: addRecord(at:),
+                                      onRecordHover: { ringRecord = $0 }, previewAt: previewRecord)
                         Spacer(minLength: 0)
                     }.frame(width: 265)
                     recordTable.frame(maxHeight: .infinity)
                 }.frame(height: detailHeight, alignment: .top)
             }.padding(24).frame(width: geometry.size.width, height: geometry.size.height)
+        }
+    }
+
+    private func trendTools(_ days: [Date]) -> some View {
+        VStack(alignment: .trailing, spacing: 9) {
+            HStack(spacing: 10) {
+                Button { showsAnalysis.toggle() } label: {
+                    Label("学习分析", systemImage: "chart.pie")
+                }
+                .popover(isPresented: $showsAnalysis, arrowEdge: .bottom) {
+                    liveContent(days: days) { current, live in
+                        StudyAnalysisView(data: StudyAnalysis(index: model.index, days: days,
+                            monthly: trendPeriod == .month, now: current, live: live, preferences: model.preferences))
+                    }
+                }
+                dailyGoalButton
+                if trendPeriod == .week {
+                    Picker("周趋势范围", selection: $weekWindow) {
+                        Text("近7天").tag(WeekWindow.recent)
+                        Text("当周").tag(WeekWindow.current)
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 154)
+                }
+            }
+            liveContent(days: days) { _, live in
+                let summary = StudySummary(model.totals(on: days, live: live), today: model.studyDay, preferences: model.preferences)
+                Text("日均 \(TimeInput.format(summary.average))   ·   达标 \(summary.reached) / \(summary.count) 天")
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -254,18 +339,27 @@ struct StatisticsView: View {
     }
 
     private func chart(data: [DayTotal], now: Date) -> some View {
-        let maxHours = max(1, (data.map(\.seconds).max() ?? 0) / 3600)
+        let goal = Double(model.preferences.dailyGoalMinutes) / 60
+        let maxHours = max(1, goal, (data.map(\.seconds).max() ?? 0) / 3600)
         let first = studyCalendar.calendar.startOfDay(for: data.first!.date)
         let end = studyCalendar.calendar.date(byAdding: .day, value: 1,
                                              to: studyCalendar.calendar.startOfDay(for: data.last!.date))!
-        return Chart(data) { day in
-            let future = day.date > model.studyDay
-            let reached = model.preferences.hasReachedDailyGoal(seconds: day.seconds)
-            BarMark(x: .value("日期", day.date, unit: .day), y: .value("学习小时", day.seconds / 3600), width: .ratio(0.65))
-                .foregroundStyle((reached ? Color.red : teal).gradient).cornerRadius(3)
-                .opacity(day.date == detailDate ? 1 : 0.72)
-                .accessibilityLabel(day.date.formatted(.dateTime.month().day()))
-                .accessibilityValue(future ? "未到" : "\(TimeInput.format(day.seconds))，\(goalStatus(seconds: day.seconds))")
+        return Chart {
+            ForEach(data) { day in
+                let future = day.date > model.studyDay
+                let reached = model.preferences.hasReachedDailyGoal(seconds: day.seconds)
+                if day.date == detailDate {
+                    RectangleMark(x: .value("预览", day.date, unit: .day))
+                        .foregroundStyle(Color.accentColor.opacity(0.08)).accessibilityHidden(true)
+                }
+                BarMark(x: .value("日期", day.date, unit: .day), y: .value("学习小时", day.seconds / 3600), width: .ratio(0.65))
+                    .foregroundStyle((reached ? Color(red: 0.04, green: 0.47, blue: 0.43) : teal.opacity(0.58)).gradient).cornerRadius(3)
+                    .accessibilityLabel(day.date.formatted(.dateTime.month().day()))
+                    .accessibilityValue(future ? "未到" : "\(TimeInput.format(day.seconds))，\(goalStatus(seconds: day.seconds))")
+            }
+            RuleMark(y: .value("每日目标", goal))
+                .foregroundStyle(Color.primary.opacity(0.46))
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
         }
         .chartXScale(domain: first...end, range: .plotDimension(padding: 0))
         .chartYScale(domain: 0...(maxHours + max(0.7, maxHours * 0.35)))
@@ -323,9 +417,10 @@ struct StatisticsView: View {
                         .help(hoverDescription(data: data))
                         .position(x: frame.midX, y: frame.midY)
                     ForEach(chartLabels(data: data, proxy: proxy, frame: frame)) { label in
-                        Text(data[label.id].date > model.studyDay ? "–" : data[label.id].hoursLabel)
+                        Text(chartText(data[label.id]))
                             .font(.system(size: 11, weight: .medium)).monospacedDigit()
-                            .foregroundStyle(.secondary).fixedSize()
+                            .foregroundStyle(data[label.id].date == detailDate ? Color.primary : .secondary).fixedSize()
+                            .padding(.horizontal, 1).background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 3))
                             .position(x: frame.minX + label.x, y: frame.minY + label.y)
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
@@ -351,14 +446,14 @@ struct StatisticsView: View {
     }
 
     private var highlightedRecord: UUID? {
-        guard let id = hoveredRecord ?? selectedRecord, entries.contains(where: { $0.id == id }) else { return nil }
+        guard let id = ringRecord ?? hoveredRecord ?? selectedRecord, entries.contains(where: { $0.id == id }) else { return nil }
         return id
     }
 
     private var recordTable: some View {
         StudyRecordList(entries: entries, date: detailDate, calendar: studyCalendar, activeID: model.activeID,
                         readout: model.statisticsReadout, editsDisabled: model.isMutating || model.timerWriteBlocked,
-                        selectedID: $selectedRecord, hoveredID: $hoveredRecord,
+                        selectedID: $selectedRecord, hoveredID: $hoveredRecord, ringID: ringRecord,
                         edit: editRecord, delete: { deleting = $0 })
     }
 
@@ -401,12 +496,15 @@ struct StatisticsView: View {
             catch { self.error = error.localizedDescription }
         }
     }
+    private func chartText(_ day: DayTotal) -> String {
+        day.date > model.studyDay ? "–" : day.chartLabel(goalMinutes: model.preferences.dailyGoalMinutes)
+    }
     private func chartLabels(data: [DayTotal], proxy: ChartProxy, frame: CGRect) -> [ChartLabel] {
         let candidates = data.enumerated().map { index, day in
             let midnight = studyCalendar.calendar.startOfDay(for: day.date)
             let next = studyCalendar.calendar.date(byAdding: .day, value: 1, to: midnight)!
             let center = midnight.addingTimeInterval(next.timeIntervalSince(midnight) / 2)
-            let width = (day.hoursLabel as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)]).width + 3
+            let width = (chartText(day) as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)]).width + 3
             return ChartLabel(id: index, x: proxy.position(forX: center) ?? 0,
                               y: (proxy.position(forY: day.seconds / 3600) ?? frame.height) - 10, width: width)
         }
@@ -415,6 +513,11 @@ struct StatisticsView: View {
     private func editRecord(_ entry: StudyInterval) {
         guard entry.id != model.activeID, !model.isMutating, !model.timerWriteBlocked else { return }
         editor = IntervalDraft(entry: model.index.record(id: entry.id) ?? entry)
+    }
+
+    private func previewRecord(at point: Date) -> StudyInterval? {
+        guard !model.isMutating, !model.timerWriteBlocked, detailDate <= model.studyDay else { return nil }
+        return studyCalendar.draft(on: detailDate, at: point, occupied: entries, now: model.now)
     }
 
     private func addRecord(at point: Date? = nil) {

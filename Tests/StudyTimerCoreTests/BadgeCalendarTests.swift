@@ -74,6 +74,22 @@ struct BadgeCalendarTests {
         }
     }
 
+    @Test func singlePauseStaysLeadingAndPairIsCenteredOnOneRow() {
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 850)
+        for width in [100.0, 150.0, 220.0] {
+            let body = CGRect(x: 1240, y: 770, width: width, height: 58)
+            let fitted = FloatingBadgeLayout.clampedBody(body, count: 2, alignLeading: true, workspace: screen)
+            let single = FloatingBadgeLayout.frames(above: fitted, count: 1, alignLeading: true)
+            let pair = FloatingBadgeLayout.frames(above: fitted, count: 2, alignLeading: true)
+            #expect(single[0].minX == fitted.minX)
+            #expect(pair[0].maxX < pair[1].minX && pair[0].size == pair[1].size)
+            #expect(pair[0].minY == pair[1].minY && pair[0].minY == single[0].minY)
+            #expect(abs(pair[0].minX + pair[1].maxX - 2 * fitted.midX) < 0.001)
+            let group = FloatingBadgeLayout.groupBounds(body: fitted, count: 2, alignLeading: true)
+            #expect(screen.insetBy(dx: 6, dy: 6).contains(group) && fitted.size == body.size)
+        }
+    }
+
     @Test func tallBodyLeavesRoomForBadgesOnSmallScreens() {
         let screen = CGRect(x: 0, y: 0, width: 800, height: 420)
         let body = CGRect(x: 0, y: 0, width: 150, height: 400)
