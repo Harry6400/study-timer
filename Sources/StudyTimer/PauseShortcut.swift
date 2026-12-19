@@ -1,7 +1,7 @@
 import Carbon.HIToolbox
+import StudyTimerCore
 
 @MainActor final class PauseShortcut {
-    static let label = "⌃⇧⌘P"
     private static let identifier = EventHotKeyID(signature: 0x5354544D, id: 1)
     private var hotKey: EventHotKeyRef?
     private var handler: EventHandlerRef?
@@ -9,7 +9,15 @@ import Carbon.HIToolbox
 
     var isRegistered: Bool { hotKey != nil }
 
-    func register(action: @escaping () -> Void) {
+    func register(_ shortcut: ShortcutChoice, action: @escaping () -> Void) {
+        unregister()
+        let key: (Int, Int)
+        switch shortcut {
+        case .standard: key = (kVK_ANSI_P, controlKey | shiftKey | cmdKey)
+        case .timer: key = (kVK_ANSI_T, optionKey | cmdKey)
+        case .study: key = (kVK_ANSI_S, controlKey | optionKey)
+        case .disabled: return
+        }
         let target = GetEventDispatcherTarget()
         // Release fires once even if the key is held through keyboard repeat.
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))
@@ -24,7 +32,7 @@ import Carbon.HIToolbox
         }, 1, &eventType, Unmanaged.passUnretained(self).toOpaque(), &handler)
         guard handlerStatus == noErr else { return }
 
-        let keyStatus = RegisterEventHotKey(UInt32(kVK_ANSI_P), UInt32(controlKey | shiftKey | cmdKey), Self.identifier,
+        let keyStatus = RegisterEventHotKey(UInt32(key.0), UInt32(key.1), Self.identifier,
                                             target, OptionBits(kEventHotKeyExclusive), &hotKey)
         guard keyStatus == noErr else { unregister(); return }
         self.action = action

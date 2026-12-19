@@ -11,26 +11,27 @@ struct StudyDateNavigator: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            jump(-1)
             Button { calendarShown.toggle() } label: {
-                Text(date, format: showsDays ? .dateTime.year().month().day().weekday() : .dateTime.year().month())
-                    .font(.headline).monospacedDigit().frame(minHeight: 28)
+                Text(showsDays ? date.formatted(.dateTime.locale(AppLanguage.locale).year().month(.wide).day()) : tr("学习趋势", "Study trends"))
+                    .font(.title3.weight(.semibold)).monospacedDigit().padding(.horizontal, 5).frame(minHeight: 28)
             }
-            .help("选择日期").accessibilityLabel("选择日期")
-            .accessibilityValue(date.formatted(.dateTime.year().month().day()))
+            .help(tr("选择日期", "Choose Date")).accessibilityLabel(tr("选择日期", "Choose Date"))
+            .accessibilityValue(date.formatted(.dateTime.locale(AppLanguage.locale).year().month().day()))
             .popover(isPresented: $calendarShown, arrowEdge: .bottom) {
                 StudyCalendarView(selection: $date, now: now, onChoose: { calendarShown = false })
             }
-            jump(1)
-            Button(showsDays ? "今天" : "本月") { date = today }
-                .buttonStyle(.bordered).controlSize(.small)
-                .disabled(showsDays ? date == today : calendar.monthStart(containing: date) == calendar.monthStart(containing: today))
-        }.buttonStyle(.borderless).fixedSize()
+            HStack(spacing: 1) { jump(-1); jump(1) }.foregroundStyle(.secondary)
+            if !showsDays && calendar.monthStart(containing: date) != calendar.monthStart(containing: today) {
+                Button(tr("本月", "This Month")) { date = today }
+                    .buttonStyle(.bordered).controlSize(.small)
+            }
+        }.buttonStyle(HoverButtonStyle()).fixedSize()
     }
 
     private func jump(_ direction: Int) -> some View {
-        let name = showsDays ? "天" : "月"
-        let title = "\(direction < 0 ? "前" : "后")一\(name)"
+        let title = showsDays
+            ? (direction < 0 ? tr("前一天", "Previous day") : tr("后一天", "Next day"))
+            : (direction < 0 ? tr("前一月", "Previous month") : tr("后一月", "Next month"))
         let target = calendar.movedDay(date, component: showsDays ? .day : .month, value: direction, now: now)
         return Button { date = target } label: {
             Image(systemName: direction < 0 ? "chevron.left" : "chevron.right")

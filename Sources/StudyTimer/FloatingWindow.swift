@@ -1,27 +1,84 @@
-import Foundation
+import AppKit
+import SwiftUI
+import StudyTimerCore
 
 struct FloatingAppearance: Equatable {
     let theme: TimerTheme
     let opacity: Double
     let reduceTransparency: Bool
     @MainActor init(_ preferences: Preferences) {
-        theme = preferences.theme; opacity = preferences.glassOpacity
+        theme = preferences.theme
+        opacity = preferences.glassOpacity
         reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
     }
 }
 
-import AppKit
-import SwiftUI
-import StudyTimerCore
+/// A shared rounded, behind-window material for all three desktop surfaces.
+@MainActor final class FloatingSurface: NSView {
+    private let blur = NSVisualEffectView()
+    private let tint = NSView()
+    private var applied: FloatingAppearance?
+    init(radius: CGFloat) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.cornerCurve = .continuous
+        layer?.cornerRadius = radius
+        blur.blendingMode = .behindWindow
+        blur.state = .active
+        for item in [blur, tint] {
+            item.autoresizingMask = [.width, .height]
+            item.frame = bounds
+            addSubview(item)
+        }
+        tint.wantsLayer = true
+        setAccessibilityElement(false)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func apply(_ style: FloatingAppearance, controls: Bool = false) {
+        guard style != applied else { return }
+        applied = style
+        let light = style.theme == .light
+        let opaque = style.reduceTransparency
+        appearance = NSAppearance(named: light ? .aqua : .darkAqua)
+        blur.material = controls ? .popover : .hudWindow
+        blur.isHidden = opaque
+        // Keep a visible layer of desktop color even when macOS renders
+        // HUD material as a solid gray backdrop.
+        blur.alphaValue = controls ? 0.54 : 0.35
+        let base = light ? NSColor(calibratedWhite: 0.98, alpha: 1) :
+            NSColor(srgbRed: 0.055, green: 0.104, blue: 0.142, alpha: 1)
+        let alpha = style.theme == .glass ? (controls ? 0.39 + style.opacity * 0.55 : 0.22 + style.opacity * 0.50)
+            : (controls ? 0.81 : 0.62)
+        tint.layer?.backgroundColor = base.withAlphaComponent(opaque ? 1 : alpha).cgColor
+        layer?.borderWidth = controls ? 1 : 0.5
+        layer?.borderColor = (light ? NSColor.black : NSColor.white)
+            .withAlphaComponent(controls ? 0.23 : 0.10).cgColor
+    }
+}
 
 final class TimerPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 }
 
+/// Shared by hover, press and release. A resize grip never performs a click.
+enum TimerHit: Equatable {
+    case outside, resizeWidth, resizeHeight, controls, timer
+
+    static let grip: CGFloat = 6
+    static func target(at point: CGPoint, in bounds: CGRect) -> Self {
+        guard bounds.contains(point) else { return .outside }
+        let inner = bounds.insetBy(dx: grip, dy: grip)
+        if point.x < inner.minX || point.x >= inner.maxX { return .resizeWidth }
+        if point.y < inner.minY || point.y >= inner.maxY { return .resizeHeight }
+        return point.x < bounds.midX ? .controls : .timer
+    }
+}
+
 @MainActor final class FloatingView: NSView {
-    private let glass = NSGlassEffectView()
-    private let content = NSView()
+    private let content = FloatingSurface(radius: 15)
     private let leftHint = NSView()
     private let timePrefixLabel = NSTextField(labelWithString: "00:00:")
     private let secondsLabel = NSTextField(labelWithString: "00")
@@ -35,12 +92,13 @@ final class TimerPanel: NSPanel {
     private var initialFrame = NSRect.zero
     private var initialPoint = NSPoint.zero
     private var edges = (left: false, right: false, bottom: false, top: false)
-    private var pressedRightHalf = false
+    private var pressed: TimerHit = .outside
     private var moved = false
     private var tracking: NSTrackingArea?
     private var hoveringRightHalf = false
     private var timerHintSymbol: String?
     private var timerAction: String?
+    private var lastLanguage: AppLanguage?
     private var warningLevel = 0
     private var appliedStyle: FloatingAppearance?
     private var isResizing: Bool { edges.left || edges.right || edges.bottom || edges.top }
@@ -48,8 +106,7 @@ final class TimerPanel: NSPanel {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        glass.style = .clear; glass.contentView = content
-        content.wantsLayer = true
+        addSubview(content)
         leftHint.wantsLayer = true
         leftHint.alphaValue = 0
         leftHint.setAccessibilityElement(false)
@@ -59,15 +116,15 @@ final class TimerPanel: NSPanel {
             label.setAccessibilityElement(false)
             content.addSubview(label)
         }
-        content.addSubview(timerHint); addSubview(glass)
+        content.addSubview(timerHint)
         timerHint.wantsLayer = true
         timerHint.layer?.cornerRadius = 6
         timerHint.imageScaling = .scaleProportionallyDown
         timerHint.alphaValue = 0
         timerHint.setAccessibilityElement(false)
         setAccessibilityElement(true); setAccessibilityRole(.button)
-        setAccessibilityLabel("学习计时器，\(readout)")
-        setAccessibilityHelp("左半边打开控制面板或拖动窗口，右半边切换计时，拖动边缘调整大小。")
+        setAccessibilityLabel(tr("学习计时器，\(readout)", "StudyTimer, \(readout)"))
+        setAccessibilityHelp(tr("左半边打开控制面板或拖动窗口，右半边切换计时，拖动边缘调整大小。", "Click the left side for controls or drag to move. Click the right side to toggle the timer. Drag an edge to resize."))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) 不支持") }
     override func hitTest(_ point: NSPoint) -> NSView? { bounds.contains(point) ? self : nil }
@@ -75,7 +132,7 @@ final class TimerPanel: NSPanel {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         guard let event else { return false }
         let point = convert(event.locationInWindow, from: nil)
-        return bounds.contains(point) && isRightHalf(point)
+        return bounds.contains(point)
     }
     override func accessibilityPerformPress() -> Bool {
         guard let openControls else { return false }
@@ -83,20 +140,22 @@ final class TimerPanel: NSPanel {
         return true
     }
     func update(text: String, status: TimerStatus, isCountdown: Bool, preferences: Preferences,
-                remaining: TimeInterval? = nil, ready: Bool = false) {
-        if readout != text {
+                remaining: TimeInterval? = nil, ready: Bool = false, isBreak: Bool = false) {
+        if readout != text || lastLanguage != AppLanguage.current {
+            lastLanguage = AppLanguage.current
+            setAccessibilityHelp(tr("左半边打开控制面板或拖动窗口，右半边切换计时，拖动边缘调整大小。", "Click the left side for controls or drag to move. Click the right side to toggle the timer. Drag an edge to resize."))
             let changedLength = readout.count != text.count
             readout = text
             let prefix = String(text.dropLast(2))
             if timePrefixLabel.stringValue != prefix { timePrefixLabel.stringValue = prefix }
             secondsLabel.stringValue = String(text.suffix(2))
-            setAccessibilityLabel("学习计时器，\(text)")
+            setAccessibilityLabel(tr("学习计时器，\(text)", "StudyTimer, \(text)"))
             if changedLength { needsLayout = true }
         }
         let (symbol, action) = switch status {
-        case .running: (isCountdown ? "pause.fill" : "arrow.counterclockwise", "暂停计时")
-        case .paused: ("play.fill", ready ? "开始正计时" : "继续计时")
-        case .completed: ("arrow.clockwise", "重新开始")
+        case .running: ("pause.fill", isCountdown ? tr("暂停计时", "Pause") : tr("保存本段并暂停", "Save session and pause"))
+        case .paused: ("play.fill", ready ? tr("开始正计时", "Start Stopwatch") : tr("继续计时", "Resume"))
+        case .completed: isBreak ? ("play.fill", tr("开始正计时", "Start Stopwatch")) : ("arrow.clockwise", tr("重新开始", "Repeat"))
         }
         if symbol != timerHintSymbol || action != timerAction {
             timerAction = action
@@ -120,35 +179,28 @@ final class TimerPanel: NSPanel {
         }
         guard style != appliedStyle else { return }
         appliedStyle = style
-        let solid = preferences.theme != .glass || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        appearance = NSAppearance(named: preferences.theme == .light ? .aqua : .darkAqua)
-        glass.isHidden = solid
-        if solid {
-            if content.superview !== self { glass.contentView = nil; content.removeFromSuperview(); addSubview(content) }
-            content.layer?.backgroundColor = (preferences.theme == .light ? NSColor(calibratedWhite: 0.96, alpha: 1) : NSColor(calibratedWhite: 0.095, alpha: 1)).cgColor
-        } else {
-            if content.superview === self { content.removeFromSuperview(); glass.contentView = content }
-            content.layer?.backgroundColor = NSColor.black.withAlphaComponent(preferences.glassOpacity * 0.55).cgColor
-            glass.tintColor = NSColor(calibratedWhite: 0.05, alpha: preferences.glassOpacity)
-        }
+        content.apply(style)
         leftHint.layer?.backgroundColor = foreground.withAlphaComponent(0.08).cgColor
         timerHint.contentTintColor = foreground
         timerHint.layer?.backgroundColor = foreground.withAlphaComponent(0.15).cgColor
-        content.layer?.borderWidth = 0.75
-        content.layer?.borderColor = (preferences.theme == .light ? NSColor.black.withAlphaComponent(0.2) : NSColor.white.withAlphaComponent(0.35)).cgColor
         needsLayout = true
     }
     override func layout() {
-        super.layout(); glass.frame = bounds; content.frame = bounds
-        let radius = min(12, max(6, bounds.height * 0.12))
+        super.layout(); content.frame = bounds
+        let radius = min(26, max(10, bounds.height * 0.26))
         leftHint.frame = NSRect(x: 3, y: 3, width: bounds.midX - 4, height: bounds.height - 6)
         leftHint.layer?.cornerRadius = max(3, radius - 2)
-        glass.cornerRadius = radius; content.layer?.cornerRadius = radius
+        content.layer?.cornerRadius = radius
         let text = readout as NSString
-        var size = max(12, min(bounds.height * 0.52, bounds.width / 4.7))
-        var font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .bold)
+        func rounded(_ size: CGFloat) -> NSFont {
+            let base = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .bold)
+            guard let descriptor = base.fontDescriptor.withDesign(.rounded) else { return base }
+            return NSFont(descriptor: descriptor, size: size) ?? base
+        }
+        var size = max(12, min(bounds.height * 0.56, bounds.width / 4.65))
+        var font = rounded(size)
         while text.size(withAttributes: [.font: font]).width > bounds.width - 16 && size > 10 {
-            size -= 0.5; font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .bold)
+            size -= 0.5; font = rounded(size)
         }
         timePrefixLabel.font = font
         secondsLabel.font = font
@@ -172,7 +224,6 @@ final class TimerPanel: NSPanel {
         let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseMoved, .mouseEnteredAndExited], owner: self)
         addTrackingArea(area); tracking = area
     }
-    private func isRightHalf(_ point: NSPoint) -> Bool { point.x >= bounds.midX }
 
     func setTimerHintVisible(_ visible: Bool) {
         guard hoveringRightHalf != visible else { return }
@@ -186,20 +237,25 @@ final class TimerPanel: NSPanel {
     }
 
     private func updatePointer(at p: NSPoint) {
-        let left = bounds.insetBy(dx: 6, dy: 6).contains(p) && !isRightHalf(p)
-        leftHint.alphaValue = left ? 1 : 0
-        let hint = left ? "单击打开控制面板，拖动移动窗口" : timerAction
-        if toolTip != hint { toolTip = hint }
-        guard bounds.contains(p) else {
-            setTimerHintVisible(false)
+        let target = TimerHit.target(at: p, in: bounds)
+        leftHint.alphaValue = target == .controls ? 1 : 0
+        setTimerHintVisible(target == .timer)
+        let hint: String?
+        switch target {
+        case .controls:
+            hint = tr("单击开关控制面板，拖动移动窗口", "Click to toggle controls or drag to move")
+            NSCursor.openHand.set()
+        case .timer:
+            hint = timerAction
+            NSCursor.pointingHand.set()
+        case .resizeWidth, .resizeHeight:
+            hint = tr("拖动调整大小", "Drag to resize")
+            (target == .resizeWidth ? NSCursor.resizeLeftRight : .resizeUpDown).set()
+        case .outside:
+            hint = nil
             NSCursor.arrow.set()
-            return
         }
-        let rightHalf = isRightHalf(p)
-        setTimerHintVisible(rightHalf)
-        if p.x < 6 || p.x > bounds.width - 6 { NSCursor.resizeLeftRight.set() }
-        else if p.y < 6 || p.y > bounds.height - 6 { NSCursor.resizeUpDown.set() }
-        else { (rightHalf ? NSCursor.pointingHand : .openHand).set() }
+        if toolTip != hint { toolTip = hint }
     }
     override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
     override func mouseMoved(with event: NSEvent) {
@@ -214,8 +270,9 @@ final class TimerPanel: NSPanel {
         guard let window else { return }
         initialFrame = window.frame; initialPoint = NSEvent.mouseLocation; moved = false
         let p = convert(event.locationInWindow, from: nil)
-        pressedRightHalf = isRightHalf(p)
-        edges = (p.x < 6, p.x > bounds.width - 6, p.y < 6, p.y > bounds.height - 6)
+        pressed = TimerHit.target(at: p, in: bounds)
+        let inner = bounds.insetBy(dx: TimerHit.grip, dy: TimerHit.grip)
+        edges = (p.x < inner.minX, p.x >= inner.maxX, p.y < inner.minY, p.y >= inner.maxY)
     }
     override func mouseDragged(with event: NSEvent) {
         guard let window else { return }
@@ -235,7 +292,7 @@ final class TimerPanel: NSPanel {
             }
             if edges.top { frame.size.height = min(400, max(38, initialFrame.height + dy)) }
         } else {
-            guard !pressedRightHalf else { return }
+            guard pressed == .controls else { return }
             frame.origin.x += dx; frame.origin.y += dy; NSCursor.closedHand.set()
         }
         window.setFrame(clampFrame?(frame) ?? Self.clamp(frame), display: true)
@@ -245,12 +302,12 @@ final class TimerPanel: NSPanel {
         let point = convert(event.locationInWindow, from: nil)
         updatePointer(at: point)
         if moved {
-            if isResizing || !pressedRightHalf { frameChanged?() }
+            if isResizing || pressed == .controls { frameChanged?() }
             return
         }
-        guard bounds.contains(point), pressedRightHalf == isRightHalf(point) else { return }
-        if pressedRightHalf { _ = toggleTimer?() }
-        else { openControls?() }
+        guard pressed == TimerHit.target(at: point, in: bounds) else { return }
+        if pressed == .timer { _ = toggleTimer?() }
+        if pressed == .controls { openControls?() }
     }
     static func clamp(_ original: NSRect) -> NSRect {
         let screen = NSScreen.screens.max { a, b in
@@ -269,7 +326,8 @@ final class TimerPanel: NSPanel {
     let panel: TimerPanel
     let view: FloatingView
     private let model: AppModel
-    private var popover: NSPopover?
+    private var controls: TimerPanel?
+    private var controlsSize = NSSize.zero
     private var badges: [(panel: NSPanel, view: FloatingBadgeView)] = []
     private var lastBadgeLayout = (count: 0, alignLeading: false)
     private var lastBodyFrame = NSRect.zero
@@ -290,7 +348,7 @@ final class TimerPanel: NSPanel {
         panel.becomesKeyOnlyIfNeeded = true
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary, .ignoresCycle]
-        panel.title = "学习计时器"
+        panel.title = tr("学习计时器", "StudyTimer")
         view.openControls = { [weak self] in self?.toggleControls() }
         view.toggleTimer = { [weak self] in self?.toggleTimer() ?? false }
         view.frameChanged = { [weak self] in self?.rememberFrame() }
@@ -313,26 +371,41 @@ final class TimerPanel: NSPanel {
             badges.append((badge, content))
         }
         panel.orderFrontRegardless(); update()
+        // Close explicitly on focus changes outside the timer and its badges.
+        NotificationCenter.default.addObserver(self, selector: #selector(deactivated),
+            name: NSApplication.didResignActiveNotification, object: NSApp)
+        NotificationCenter.default.addObserver(self, selector: #selector(otherWindowBecameKey(_:)),
+            name: NSWindow.didBecomeKeyNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(accessibilityChanged), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     }
     func update() {
+        let title = tr("学习计时器", "StudyTimer")
+        if panel.title != title { panel.title = title }
         view.update(text: model.engine.display, status: model.engine.state.status,
                     isCountdown: model.engine.state.target != nil, preferences: model.preferences,
                     remaining: model.engine.state.target.map { max(0, $0 - model.engine.elapsed) },
-                    ready: model.isReady)
+                    ready: model.isReady, isBreak: model.engine.state.isBreak)
         let level: NSWindow.Level = model.preferences.alwaysOnTop ? .floating : .normal
-        if panel.level != level { panel.level = level }
+        if panel.level != level {
+            panel.level = level
+            if panel.isVisible && model.preferences.alwaysOnTop { panel.orderFrontRegardless() }
+        }
+        if let controls, let surface = controls.contentView as? FloatingSurface {
+            let name = tr("计时控制", "Timer Controls")
+            if controls.title != name { controls.title = name }
+            surface.apply(FloatingAppearance(model.preferences), controls: true)
+        }
         updateBadges()
     }
-    private var badgeReadings: [(String, String)] {
+    private func badgeReadings(total: TimeInterval?) -> [(String, String)] {
         var values: [(String, String)] = []
         if let elapsed = model.pauseElapsed {
-            if model.saveFailure != nil { values.append(("保存重试中", TimeInput.format(elapsed))) }
-            else if let duration = model.pauseReceipt { values.append(("已记录", TimeInput.format(duration))) }
-            else { values.append((model.engine.state.pauseReason?.title ?? "暂停", TimeInput.format(elapsed))) }
+            if model.saveFailure != nil { values.append((tr("保存重试中", "Retrying"), TimeInput.format(elapsed))) }
+            else if let duration = model.pauseReceipt { values.append((tr("已记录", "Saved"), TimeInput.format(duration))) }
+            else { values.append((model.engine.state.pauseReason?.title ?? tr("暂停", "Paused"), TimeInput.format(elapsed))) }
         }
-        if model.preferences.showTodayTotalOnFloatingWindow { values.append(("今日", TimeInput.format(model.todayTotal))) }
+        if let total { values.append((tr("今日", "Today"), TimeInput.format(total))) }
         return values
     }
     private func clampedBody(_ proposed: NSRect) -> NSRect {
@@ -342,14 +415,15 @@ final class TimerPanel: NSPanel {
         } ?? NSScreen.main!
         let workspace = NSRect(x: screen.frame.minX, y: screen.frame.minY, width: screen.frame.width,
                                height: screen.visibleFrame.maxY - screen.frame.minY)
-        return FloatingBadgeLayout.clampedBody(body, count: badgeReadings.count,
-                                               alignLeading: model.pauseElapsed != nil, workspace: workspace)
+        let paused = model.pauseElapsed != nil
+        let count = (paused ? 1 : 0) + (model.preferences.showTodayTotalOnFloatingWindow ? 1 : 0)
+        return FloatingBadgeLayout.clampedBody(body, count: count, alignLeading: paused, workspace: workspace)
     }
     private func updateBadges() {
-        let readings = badgeReadings
+        let total = model.preferences.showTodayTotalOnFloatingWindow ? model.todayTotal : nil
+        let readings = badgeReadings(total: total)
         let layout = (count: readings.count, alignLeading: model.pauseElapsed != nil)
         let layoutChanged = lastBadgeLayout != layout
-        let reposition = popover?.isShown == true && layoutChanged
         let needsGeometry = lastBodyFrame != panel.frame || layoutChanged
         if needsGeometry {
             let safe = clampedBody(panel.frame)
@@ -360,10 +434,11 @@ final class TimerPanel: NSPanel {
         for index in badges.indices {
             let item = badges[index]
             if panel.isVisible && index < readings.count {
-                item.panel.title = readings[index].0 == "今日" ? "今日累计" : readings[index].0
-                let daily = readings[index].0 == "今日"
-                let progress = daily && model.preferences.showFloatingGoalProgress
-                    ? model.todayTotal / (Double(model.preferences.dailyGoalMinutes) * 60) : nil
+                let daily = model.preferences.showTodayTotalOnFloatingWindow && index == readings.count - 1
+                let title = daily ? tr("今日累计", "Today’s total") : readings[index].0
+                if item.panel.title != title { item.panel.title = title }
+                let progress = daily && model.preferences.goalEnabled && model.preferences.showFloatingGoalProgress
+                    ? total.map { $0 / (Double(model.preferences.dailyGoalMinutes) * 60) } : nil
                 item.view.update(title: readings[index].0, value: readings[index].1, preferences: model.preferences,
                                  reason: daily ? nil : model.engine.state.pauseReason, progress: progress)
                 if item.panel.level != panel.level { item.panel.level = panel.level }
@@ -372,18 +447,19 @@ final class TimerPanel: NSPanel {
                 if !item.panel.isVisible { item.panel.orderFrontRegardless() }
             } else {
                 if item.panel.parent != nil { panel.removeChildWindow(item.panel) }
-                item.panel.orderOut(nil)
+                if item.panel.isVisible { item.panel.orderOut(nil) }
             }
         }
-        if reposition { positionPopover() }
         lastBadgeLayout = layout; lastBodyFrame = panel.frame
+        if needsGeometry { positionControls() }
     }
-    private func positionPopover() {
-        guard let popover else { return }
-        let above = panel.frame.midY < (panel.screen?.frame.midY ?? 400)
-        let anchor: NSView = above && !badgeReadings.isEmpty ? badges[0].view : view
-        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: above ? .maxY : .minY)
-        popover.contentViewController?.view.window?.makeKey()
+
+    private func positionControls() {
+        guard let controls, let screen = panel.screen else { return }
+        let group = FloatingBadgeLayout.groupBounds(body: panel.frame, count: lastBadgeLayout.count,
+                                                     alignLeading: lastBadgeLayout.alignLeading)
+        let frame = FloatingBadgeLayout.controlsFrame(group: group, size: controlsSize, workspace: screen.visibleFrame)
+        if controls.frame != frame { controls.setFrame(frame, display: true) }
     }
     func toggleVisibility() {
         if panel.isVisible {
@@ -400,34 +476,83 @@ final class TimerPanel: NSPanel {
         model.toggle()
         return true
     }
-    private func closeControls() {
-        let closing = popover
-        popover = nil
-        closing?.close()
+    @objc private func deactivated() { closeControls() }
+    @objc private func otherWindowBecameKey(_ notification: Notification) {
+        guard let controls, let window = notification.object as? NSWindow,
+              window !== panel, window !== controls,
+              !badges.contains(where: { $0.panel === window }), window.styleMask.contains(.titled) else { return }
+        closeControls()
     }
+    private func closeControls() {
+        firstHint?.close()
+        guard let closing = controls else { return }
+        controls = nil
+        panel.removeChildWindow(closing)
+        closing.orderOut(nil)
+        closing.contentView = nil
+    }
+    func showFirstUseHint() {
+        guard !model.didLearnControls, model.isReady else { return }
+        model.didLearnControls = true
+        let hint = NSPopover()
+        hint.behavior = .transient
+        hint.contentViewController = NSHostingController(rootView: HStack(spacing: 16) {
+            Label(tr("左侧选时长", "Left · Timer options"), systemImage: "arrow.down.left")
+            Label(tr("右侧直接开始", "Right · Start"), systemImage: "arrow.down.right")
+        }.padding(12).fixedSize())
+        hint.show(relativeTo: view.bounds, of: view, preferredEdge: .maxY)
+        firstHint = hint
+        DispatchQueue.main.asyncAfter(deadline: .now() + 9) { [weak hint] in hint?.close() }
+    }
+    private var firstHint: NSPopover?
     func toggleControls() {
-        if popover?.isShown == true { closeControls(); return }
-        let popover = NSPopover()
-        popover.behavior = .transient
-        let controller = NSHostingController(rootView: ControlsView(model: model,
-            statistics: { [weak self] in self?.closeControls(); self?.showStatistics?() },
-            settings: { [weak self] in self?.closeControls(); self?.showSettings?() }))
-        controller.sizingOptions = [.preferredContentSize]
-        let appearance = NSAppearance(named: model.preferences.theme == .light ? .aqua : .darkAqua)
-        controller.view.appearance = appearance
-        popover.appearance = appearance
-        popover.contentViewController = controller
-        self.popover = popover
+        if controls != nil { closeControls() } else { showControls() }
+    }
+    func showControls() {
+        firstHint?.close()
+        if !panel.isVisible { toggleVisibility() }
+        panel.orderFrontRegardless()
         NSApp.activate(ignoringOtherApps: true)
-        positionPopover()
-        popover.contentViewController?.view.window?.makeKey()
+        if let controls { controls.makeKeyAndOrderFront(nil); return }
+        let card = TimerPanel(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+        card.isOpaque = false
+        card.backgroundColor = .clear
+        card.isReleasedWhenClosed = false
+        card.hasShadow = true
+        card.acceptsMouseMovedEvents = true
+        card.hidesOnDeactivate = false
+        card.collectionBehavior = panel.collectionBehavior
+        card.level = .floating
+        card.title = tr("计时控制", "Timer Controls")
+        let surface = FloatingSurface(radius: 26)
+        surface.apply(FloatingAppearance(model.preferences), controls: true)
+        card.contentView = surface
+        let content = ControlsView(model: model,
+            statistics: { [weak self] in self?.closeControls(); self?.showStatistics?() },
+            settings: { [weak self] in self?.closeControls(); self?.showSettings?() },
+            close: { [weak self] in self?.closeControls() })
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { [weak self, weak card] size in
+                guard let self, let card, self.controls === card, size.height > 0, self.controlsSize != size else { return }
+                self.controlsSize = size
+                self.positionControls()
+            }
+        let host = NSHostingView(rootView: content)
+        host.autoresizingMask = [.width, .height]
+        surface.addSubview(host)
+        controlsSize = host.fittingSize
+        host.sizingOptions = []
+        controls = card
+        positionControls()
+        host.frame = surface.bounds
+        panel.addChildWindow(card, ordered: .above)
+        card.makeKeyAndOrderFront(nil)
     }
     func rememberFrame() {
         var prefs = model.preferences
         prefs.windowX = panel.frame.minX; prefs.windowY = panel.frame.minY
         prefs.windowWidth = panel.frame.width; prefs.windowHeight = panel.frame.height
         model.preferences = prefs
-        if popover?.isShown == true { positionPopover() }
+        positionControls()
     }
     func restoreFrameFromPreferences() {
         let prefs = model.preferences
@@ -438,149 +563,4 @@ final class TimerPanel: NSPanel {
     }
     @objc private func screenChanged() { panel.setFrame(clampedBody(panel.frame), display: true); rememberFrame() }
     @objc private func accessibilityChanged() { update() }
-}
-
-private struct ControlsView: View {
-    @ObservedObject var model: AppModel
-    let statistics: () -> Void
-    let settings: () -> Void
-    @State private var input = ""
-    @State private var error: String?
-    @FocusState private var focused: Bool
-    private var editableInput: Binding<String> {
-        Binding(get: { input }, set: { value in
-            input = value
-            error = nil
-        })
-    }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Circle().fill(model.isRunning ? Color.accentColor : Color.secondary).frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                    Text(model.statusText).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-                ReadoutContent(readout: model.controlsReadout) { _, _ in
-                    let total = TimeInput.format(model.todayTotal)
-                    let visible = model.preferences.showTodayTotalOnFloatingWindow
-                    Button { model.preferences.showTodayTotalOnFloatingWindow.toggle() } label: {
-                        HStack(spacing: 6) {
-                            Text("今日累计")
-                            Text(total).monospacedDigit().fontWeight(.medium)
-                            Image(systemName: visible ? "eye.fill" : "eye.slash").font(.system(size: 14))
-                        }
-                        .padding(.horizontal, 6)
-                        .frame(minHeight: 32)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.bordered)
-                    .help("悬浮显示今日累计")
-                    .accessibilityLabel("悬浮显示今日累计")
-                    .accessibilityValue("\(total)，\(visible ? "已开启" : "已关闭")")
-                }
-            }.font(.system(size: 12))
-
-            VStack(alignment: .leading, spacing: 8) {
-                Picker("快捷计时", selection: Binding(get: {
-                    ["0", "15", "25", "45"].contains(input) ? input : ""
-                }, set: { value in
-                    editableInput.wrappedValue = value
-                    focused = true
-                })) {
-                    Text("正计时").tag("0")
-                    ForEach(["15", "25", "45"], id: \.self) { Text("\($0) 分").tag($0) }
-                    Text("自定义").tag("")
-                }.labelsHidden().pickerStyle(.segmented).controlSize(.regular)
-                    .disabled(model.timerWriteBlocked)
-                HStack(spacing: 8) {
-                    TextField("计时时间", text: editableInput, prompt: Text("例如 25:00"))
-                        .font(.system(size: 16, weight: .medium).monospacedDigit())
-                        .textFieldStyle(.roundedBorder)
-                        .focused($focused)
-                        .onSubmit(start)
-                        .accessibilityLabel("计时时间")
-                    Button(model.isRunning ? "开始新计时" : "开始", action: start)
-                        .buttonStyle(.borderedProminent)
-                }
-                .controlSize(.large)
-                .disabled(model.timerWriteBlocked)
-
-                if let error {
-                    Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                } else if input.isEmpty {
-                    Text("输入 0 正计时，或输入分钟数、分:秒、时:分:秒").foregroundStyle(.secondary)
-                } else {
-                    TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        Text(preview).foregroundStyle(crossesBoundary ? Color.orange : .secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }.font(.caption)
-
-            if !model.isRunning, model.engine.state.pauseReason != nil, !model.timerWriteBlocked {
-                VStack(alignment: .leading, spacing: 3) {
-                    if let saved = model.committedThrough {
-                        Text("记录已保存至 \(saved.formatted(.dateTime.month().day().hour().minute().second()))")
-                    }
-                    if !model.pendingIntervals.isEmpty {
-                        Text("待校对 \(TimeInput.format(model.pendingIntervals.reduce(0) { $0 + $1.duration }))")
-                    }
-                }.font(.caption).foregroundStyle(.secondary)
-            }
-            if let failure = model.saveFailure {
-                Label("保存失败，正在自动重试", systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout).foregroundStyle(.orange).help(failure).accessibilityHint(failure)
-            } else if model.isSaving {
-                Text("正在保存…").font(.caption).foregroundStyle(.secondary)
-            } else if let message = model.message {
-                HStack(alignment: .top) {
-                    Text(message).font(.caption).foregroundStyle(.secondary)
-                    Button { model.message = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("关闭提示")
-                }
-            }
-
-            Divider()
-            HStack(spacing: 6) {
-                control("chart.bar.xaxis", "学习统计", statistics)
-                control("gearshape", "设置", settings)
-                Toggle(isOn: $model.preferences.alwaysOnTop) {
-                    controlLabel(model.preferences.alwaysOnTop ? "pin.fill" : "pin", "置顶")
-                }
-                .toggleStyle(.button)
-                .help("切换悬浮窗置顶")
-            }.controlSize(.regular)
-        }.padding(16).frame(width: 344).fixedSize(horizontal: false, vertical: true)
-            .defaultFocus($focused, true)
-    }
-    private var crossesBoundary: Bool {
-        guard let seconds = try? TimeInput.parse(input) else { return false }
-        return seconds >= model.engine.nextStudyDayBoundary.timeIntervalSince(model.now)
-    }
-    private var preview: String {
-        do {
-            guard let seconds = try TimeInput.parse(input) else { return "正计时 · 从 00:00 开始" }
-            let duration = "倒计时 \(TimeInput.spokenDuration(seconds))"
-            guard crossesBoundary else { return duration }
-            let available = max(0, model.engine.nextStudyDayBoundary.timeIntervalSince(model.now))
-            return "\(duration) · 凌晨 04:00 结算，最多可计 \(TimeInput.spokenDuration(available))"
-        } catch {
-            return "请输入分钟数（如 25），或输入 25:00、1:30:00。"
-        }
-    }
-    private func start() {
-        do { try model.start(text: input); input = ""; error = nil }
-        catch StudyError.invalidInput { error = "请输入分钟数（如 25），或用冒号输入时间（如 25:00）。" }
-        catch { self.error = error.localizedDescription }
-    }
-    private func control(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { controlLabel(symbol, title) }
-            .buttonStyle(.bordered)
-    }
-    private func controlLabel(_ symbol: String, _ title: String) -> some View {
-        Label(title, systemImage: symbol).labelStyle(.titleAndIcon)
-            .font(.system(size: 12, weight: .medium))
-            .frame(maxWidth: .infinity, minHeight: 24)
-    }
 }

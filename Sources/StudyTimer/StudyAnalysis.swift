@@ -2,6 +2,7 @@ import SwiftUI
 import StudyTimerCore
 
 struct StudySummary {
+    let goalEnabled: Bool
     let count: Int
     let reached: Int
     let total: TimeInterval
@@ -9,6 +10,7 @@ struct StudySummary {
 
     init(_ days: [DayTotal], today: Date, preferences: Preferences) {
         let elapsed = days.filter { $0.date <= today }
+        goalEnabled = preferences.goalEnabled
         count = elapsed.count
         reached = elapsed.filter { preferences.hasReachedDailyGoal(seconds: $0.seconds) }.count
         total = elapsed.reduce(0) { $0 + $1.seconds }
@@ -43,7 +45,7 @@ struct StudyAnalysis {
             : elapsed.compactMap { cal.date(byAdding: .day, value: -7, to: $0) }
         let complete = end < today
         let comparable = complete ? previousDays : Array(previousDays.prefix(elapsed.count))
-        comparison = monthly ? (complete ? "上月" : "上月同期") : "上周同期"
+        comparison = monthly ? (complete ? tr("上月", "Last month") : tr("上月同期", "Last month to date")) : tr("上周同期", "Previous week")
         var prior: TimeInterval = 0
         for (i, day) in comparable.enumerated() {
             if !complete && i == elapsed.count - 1 {
@@ -84,36 +86,37 @@ struct StudyAnalysis {
 
 struct StudyAnalysisView: View {
     let data: StudyAnalysis
-    private let gapLabels = ["不足 5 分", "5 至不足 15 分", "15 至不足 30 分", "30 分及以上"]
+    @State private var showsGaps = false
+    private let gapLabels = [tr("不足 5 分", "Under 5 min"), tr("5 至不足 15 分", "5 to <15 min"), tr("15 至不足 30 分", "15 to <30 min"), tr("30 分及以上", "30 min or more")]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("学习分析").font(.title3.weight(.semibold))
+                Text(tr("学习分析", "Insights")).font(.title3.weight(.semibold))
                 Spacer()
-                Text("\(data.start.formatted(.dateTime.month().day())) – \(data.end.formatted(.dateTime.month().day()))")
+                Text("\(data.start.formatted(.dateTime.locale(AppLanguage.locale).month().day())) – \(data.end.formatted(.dateTime.locale(AppLanguage.locale).month().day()))")
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: 20) {
-                metric("日均学习", TimeInput.format(data.summary.average))
-                metric("达标天数", "\(data.summary.reached) / \(data.summary.count)")
-                metric("最长连续学习", TimeInput.format(data.longest))
+                metric(tr("日均学习", "Daily average"), TimeInput.format(data.summary.average))
+                if data.summary.goalEnabled { metric(tr("达标天数", "Goal met"), "\(data.summary.reached) / \(data.summary.count)") }
+                metric(tr("最长连续学习", "Longest session"), TimeInput.format(data.longest))
             }
             HStack {
                 let delta = data.summary.total - data.previous
-                Text("本期 \(TimeInput.format(data.summary.total))").fontWeight(.medium)
+                Text(tr("本期 \(TimeInput.format(data.summary.total))", "Total \(TimeInput.format(data.summary.total))")).fontWeight(.medium)
                 Spacer()
                 if data.previous > 0 {
                     Text("\(data.comparison) \(TimeInput.format(data.previous))")
-                    Text(abs(delta) < 1 ? "持平" : "\(delta > 0 ? "+" : "−")\(TimeInput.format(abs(delta)))")
+                    Text(abs(delta) < 1 ? tr("持平", "No change") : "\(delta > 0 ? "+" : "−")\(TimeInput.format(abs(delta)))")
                         .fontWeight(.semibold)
-                } else { Text("\(data.comparison)无记录") }
+                } else { Text(tr("\(data.comparison)无记录", "No data for \(data.comparison.lowercased())")) }
             }.font(.callout).foregroundStyle(.secondary)
             Divider()
             HStack {
-                Text("学习时段占比").font(.headline)
+                Text(tr("学习时段占比", "Time of day")).font(.headline)
                 Spacer()
-                Text("时长 · 占比").font(.caption).foregroundStyle(.secondary)
+                Text(tr("时长 · 占比", "Duration · Share")).font(.caption).foregroundStyle(.secondary)
             }
             if data.summary.total > 0 {
                 VStack(spacing: 7) {
@@ -131,33 +134,40 @@ struct StudyAnalysisView: View {
                     }
                 }.font(.callout)
             } else {
-                Text("这段时间还没有学习记录。").foregroundStyle(.secondary)
+                Text(tr("这段时间还没有学习记录。", "No sessions in this period.")).foregroundStyle(.secondary)
             }
             Divider()
-            HStack {
-                Text("记录间隔").font(.headline)
+            DisclosureGroup(isExpanded: $showsGaps) {
+                gapDetails
+            } label: {
+                Text(tr("记录间隔", "Gaps between sessions")).font(.headline)
                 Spacer()
                 if data.gapCount > 0 {
-                    Text("\(data.gapCount) 次 · 合计 \(TimeInput.format(data.gapSeconds)) · 平均 \(TimeInput.format(data.gapSeconds / Double(data.gapCount)))")
+                    Text(tr("\(data.gapCount) 次 · 合计 \(TimeInput.format(data.gapSeconds)) · 平均 \(TimeInput.format(data.gapSeconds / Double(data.gapCount)))", "\(data.gapCount) · Total \(TimeInput.format(data.gapSeconds)) · Average \(TimeInput.format(data.gapSeconds / Double(data.gapCount)))"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+        }.monospacedDigit().padding(20).frame(width: 488)
+    }
+
+    private var gapDetails: some View {
+        VStack(alignment: .leading, spacing: 8) {
             if data.gapCount > 0 {
                 VStack(spacing: 6) {
                     ForEach(gapLabels.indices, id: \.self) { i in
                         HStack {
                             Text(gapLabels[i]).frame(width: 110, alignment: .leading)
                             bar(Double(data.gapCounts[i]) / Double(data.gapCount), color: .secondary)
-                            Text("\(data.gapCounts[i]) 次").frame(width: 52, alignment: .trailing)
+                            Text(tr("\(data.gapCounts[i]) 次", "\(data.gapCounts[i])")).frame(width: 52, alignment: .trailing)
                         }.accessibilityElement(children: .combine)
                     }
                 }.font(.callout)
             } else {
-                Text("没有可统计的同日间隔。").foregroundStyle(.secondary)
+                Text(tr("没有可统计的同日间隔。", "No gaps within a single study day.")).foregroundStyle(.secondary)
             }
-            Text("日均包含零记录日，不含未来日期。每天 04:00 分日，仅统计同一学习日相邻记录间的空档。间隔不代表休息。")
+            Text(tr("日均包含零记录日，不含未来日期。每天 04:00 分日，仅统计同一学习日相邻记录间的空档。间隔不代表休息。", "Averages include days with no sessions and exclude future dates. Gaps count only within the same study day, starting at 04:00. They may include time away."))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }.monospacedDigit().padding(20).frame(width: 454)
+        }.padding(.top, 6)
     }
 
     private func metric(_ title: String, _ value: String) -> some View {

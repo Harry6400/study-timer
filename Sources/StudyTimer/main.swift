@@ -24,94 +24,123 @@ import StudyTimerCore
     private var pauseItem: NSMenuItem!
     private let pauseShortcut = PauseShortcut()
     private var visibilityItem: NSMenuItem!
-    private var statisticsWindow: NSWindow?
-    private var settingsWindow: NSWindow?
+    private var mainWindow: NSWindow?
     private var terminationStarted = false
     private var occlusionObservers: [NSObjectProtocol] = []
     private var lastMenuBarTimer: Bool?
     private var lastStatus: String?
     private var lastVisibility: Bool?
+    private var lastShortcut: ShortcutChoice?
+    private var lastLanguage: AppLanguage?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let verification = CommandLine.arguments.contains("--data-directory") || Bundle.main.object(forInfoDictionaryKey: "StudyTimerVerificationDirectory") != nil
         NSApp.setActivationPolicy(verification ? .regular : .accessory)
+        AppLanguage.system.activate()
         do { model = try AppModel() }
         catch {
-            alert("无法打开学习记录", detail: error.localizedDescription); NSApp.terminate(nil); return
+            alert(tr("无法打开学习记录", "Couldn’t open study history"), detail: error.localizedDescription); NSApp.terminate(nil); return
         }
         if model.isVerification {
+            if CommandLine.arguments.contains("--verification-light") { model.preferences.lightInterface = true }
+            if CommandLine.arguments.contains("--english") { model.preferences.language = .english }
+            if CommandLine.arguments.contains("--chinese") { model.preferences.language = .chinese }
             if CommandLine.arguments.contains("--verification-run") { try? model.start(text: "0") }
             if CommandLine.arguments.contains("--verification-month") { model.preferences.statisticsLayout = .trend }
         }
         if CommandLine.arguments.contains("--resume-after-update"), model.engine.state.status == .paused {
             model.resumeAfterUpdate()
         }
-        pauseShortcut.register { [weak self] in self?.toggle() }
-        configureMainMenu()
+        refreshMenus()
         floating = FloatingController(model: model)
+        model.showFloatingControls = { [weak self] in self?.showTimer() }
         floating.showStatistics = { [weak self] in self?.showStatistics() }
         floating.showSettings = { [weak self] in self?.showSettings() }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let menu = NSMenu()
-        pauseItem = item(pauseMenuTitle("继续计时"), action: #selector(toggle), menu: menu)
-        visibilityItem = item("隐藏悬浮窗", action: #selector(toggleVisibility), menu: menu)
-        menu.addItem(.separator())
-        _ = item("学习统计…", action: #selector(showStatistics), menu: menu, shortcut: "1")
-        _ = item("设置…", action: #selector(showSettings), menu: menu, shortcut: ",")
-        menu.addItem(.separator())
-        _ = item("退出学习计时器", action: #selector(quit), menu: menu, shortcut: "q")
-        statusItem.menu = menu
+        configureStatusMenu()
         model.onUpdate = { [weak self] in self?.update() }
         update()
+        if CommandLine.arguments.contains("--timer") { showTimer() }
         if CommandLine.arguments.contains("--statistics") { showStatistics() }
+        if verification && CommandLine.arguments.contains("--settings") { showSettings() }
+        if verification && CommandLine.arguments.contains("--controls") { floating.toggleControls() }
+        else if !verification { floating.showFirstUseHint() }
+    }
+    private func refreshMenus() {
+        if lastShortcut != model.preferences.shortcut {
+            lastShortcut = model.preferences.shortcut
+            if !model.isVerification { pauseShortcut.register(model.preferences.shortcut) { [weak self] in self?.toggle() } }
+            model.shortcutUnavailable = !model.isVerification && model.preferences.shortcut != .disabled && !pauseShortcut.isRegistered
+        }
+        lastLanguage = model.preferences.language
+        configureMainMenu()
+        lastMenuBarTimer = nil; lastStatus = nil; lastVisibility = nil
+        if statusItem != nil { configureStatusMenu() }
+    }
+    private func configureStatusMenu() {
+        let menu = NSMenu()
+        pauseItem = item(pauseMenuTitle(tr("继续计时", "Resume")), action: #selector(toggle), menu: menu)
+        visibilityItem = item(tr("隐藏悬浮窗", "Hide Floating Timer"), action: #selector(toggleVisibility), menu: menu)
+        menu.addItem(.separator())
+        _ = item(tr("悬浮计时器…", "Floating Timer…"), action: #selector(showTimer), menu: menu, shortcut: "0")
+        _ = item(tr("学习统计…", "Statistics…"), action: #selector(showStatistics), menu: menu, shortcut: "1")
+        _ = item(tr("设置…", "Settings…"), action: #selector(showSettings), menu: menu, shortcut: ",")
+        menu.addItem(.separator())
+        _ = item(tr("退出学习计时器", "Quit StudyTimer"), action: #selector(quit), menu: menu, shortcut: "q")
+        statusItem.menu = menu
     }
     private func item(_ title: String, action: Selector, menu: NSMenu, shortcut: String = "") -> NSMenuItem {
         let value = NSMenuItem(title: title, action: action, keyEquivalent: shortcut)
         value.target = self; menu.addItem(value); return value
     }
     private func pauseMenuTitle(_ title: String) -> String {
-        let hint = pauseShortcut.isRegistered ? PauseShortcut.label : "快捷键不可用"
-        return "\(title)（\(hint)）"
+        guard model.preferences.shortcut != .disabled else { return title }
+        let hint = pauseShortcut.isRegistered ? model.preferences.shortcut.label : tr("快捷键不可用", "Shortcut unavailable")
+        return tr("\(title)（\(hint)）", "\(title) (\(hint))")
     }
     private func configureMainMenu() {
         let main = NSMenu()
-        let appItem = NSMenuItem(), appMenu = NSMenu(title: "学习计时器")
-        _ = item("设置…", action: #selector(showSettings), menu: appMenu, shortcut: ",")
-        _ = item(pauseMenuTitle("暂停／继续计时"), action: #selector(toggle), menu: appMenu)
+        let appItem = NSMenuItem(), appMenu = NSMenu(title: tr("学习计时器", "StudyTimer"))
+        _ = item(tr("设置…", "Settings…"), action: #selector(showSettings), menu: appMenu, shortcut: ",")
+        _ = item(pauseMenuTitle(tr("暂停／继续计时", "Pause or Resume")), action: #selector(toggle), menu: appMenu)
         appMenu.addItem(.separator())
-        _ = item("退出学习计时器", action: #selector(quit), menu: appMenu, shortcut: "q")
+        _ = item(tr("退出学习计时器", "Quit StudyTimer"), action: #selector(quit), menu: appMenu, shortcut: "q")
         appItem.submenu = appMenu; main.addItem(appItem)
-        let editItem = NSMenuItem(), editMenu = NSMenu(title: "编辑")
-        for (title, selector, key) in [("撤销", "undo:", "z"), ("剪切", "cut:", "x"), ("拷贝", "copy:", "c"), ("粘贴", "paste:", "v"), ("全选", "selectAll:", "a")] {
+        let editItem = NSMenuItem(), editMenu = NSMenu(title: tr("编辑", "Edit"))
+        for (title, selector, key) in [(tr("撤销", "Undo"), "undo:", "z"), (tr("剪切", "Cut"), "cut:", "x"), (tr("拷贝", "Copy"), "copy:", "c"), (tr("粘贴", "Paste"), "paste:", "v"), (tr("全选", "Select All"), "selectAll:", "a")] {
             editMenu.addItem(NSMenuItem(title: title, action: Selector(selector), keyEquivalent: key))
         }
-        let redo = NSMenuItem(title: "重做", action: #selector(redo(_:)), keyEquivalent: "Z")
+        let redo = NSMenuItem(title: tr("重做", "Redo"), action: #selector(redo(_:)), keyEquivalent: "Z")
         redo.keyEquivalent = "z"; redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.insertItem(redo, at: 1)
         editItem.submenu = editMenu; main.addItem(editItem)
-        let windowItem = NSMenuItem(), windowMenu = NSMenu(title: "窗口")
-        _ = item("学习统计…", action: #selector(showStatistics), menu: windowMenu, shortcut: "1")
+        let windowItem = NSMenuItem(), windowMenu = NSMenu(title: tr("窗口", "Window"))
+        _ = item(tr("悬浮计时器…", "Floating Timer…"), action: #selector(showTimer), menu: windowMenu, shortcut: "0")
+        _ = item(tr("学习统计…", "Statistics…"), action: #selector(showStatistics), menu: windowMenu, shortcut: "1")
         windowItem.submenu = windowMenu; main.addItem(windowItem)
         NSApp.mainMenu = main
     }
     private func update() {
         guard model != nil, statusItem != nil else { return }
+        if lastShortcut != model.preferences.shortcut || lastLanguage != model.preferences.language { refreshMenus() }
+        if let mainWindow { applyAppearance(to: mainWindow) }
         floating.update()
         if lastMenuBarTimer != model.preferences.menuBarTimer {
             statusItem.button?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-            statusItem.button?.image = model.preferences.menuBarTimer ? nil : NSImage(systemSymbolName: "timer", accessibilityDescription: "学习计时器")
+            statusItem.button?.image = model.preferences.menuBarTimer ? nil : NSImage(systemSymbolName: "timer", accessibilityDescription: tr("学习计时器", "StudyTimer"))
             lastMenuBarTimer = model.preferences.menuBarTimer
         }
         let title = model.preferences.menuBarTimer ? model.engine.display : ""
         if statusItem.button?.title != title { statusItem.button?.title = title }
         if lastStatus != model.statusText {
-            statusItem.button?.toolTip = "学习计时器 · \(model.statusText)"
-            let pauseTitle = model.isReady ? "开始正计时" : model.isRunning ? "暂停计时" : model.engine.state.status == .completed ? "重新开始" : "继续计时"
+            statusItem.button?.toolTip = tr("学习计时器 · \(model.statusText)", "StudyTimer · \(model.statusText)")
+            let startsStopwatch = model.isReady || (model.engine.state.isBreak && model.engine.state.status == .completed)
+            let pauseTitle = startsStopwatch ? tr("开始正计时", "Start Stopwatch") : model.isRunning ? tr("暂停计时", "Pause") : model.engine.state.status == .completed ? tr("重新开始", "Repeat") : tr("继续计时", "Resume")
             pauseItem.title = pauseMenuTitle(pauseTitle)
             lastStatus = model.statusText
         }
         if lastVisibility != floating.panel.isVisible {
-            visibilityItem.title = floating.panel.isVisible ? "隐藏悬浮窗" : "显示悬浮窗"
+            visibilityItem.title = floating.panel.isVisible ? tr("隐藏悬浮窗", "Hide Floating Timer") : tr("显示悬浮窗", "Show Floating Timer")
             lastVisibility = floating.panel.isVisible
         }
     }
@@ -119,16 +148,16 @@ import StudyTimerCore
     @objc func undo(_ sender: Any?) { recordHistory(undo: true) }
     @objc func redo(_ sender: Any?) { recordHistory(undo: false) }
     private func recordHistory(undo: Bool) {
-        guard model.shortcutEnabled, NSApp.keyWindow === statisticsWindow else { return }
+        guard model.shortcutEnabled, model.page == .statistics && NSApp.keyWindow === mainWindow else { return }
         Task {
             do { if undo { try await model.undoRecord() } else { try await model.redoRecord() } }
-            catch { alert("无法修改记录", detail: error.localizedDescription) }
+            catch { alert(tr("无法修改记录", "Couldn’t update session"), detail: error.localizedDescription) }
         }
     }
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(toggle) { return model?.shortcutEnabled == true }
-        if item.action == #selector(undo(_:)) { return model.canUndo && model.shortcutEnabled && NSApp.keyWindow === statisticsWindow }
-        if item.action == #selector(redo(_:)) { return model.canRedo && model.shortcutEnabled && NSApp.keyWindow === statisticsWindow }
+        if item.action == #selector(undo(_:)) { return model.canUndo && model.shortcutEnabled && model.page == .statistics && NSApp.keyWindow === mainWindow }
+        if item.action == #selector(redo(_:)) { return model.canRedo && model.shortcutEnabled && model.page == .statistics && NSApp.keyWindow === mainWindow }
         return true
     }
     @objc private func toggleVisibility() { floating.toggleVisibility(); update() }
@@ -148,63 +177,70 @@ import StudyTimerCore
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) { pauseShortcut.unregister() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        floating.panel.orderFrontRegardless(); update(); return true
+        if !floating.panel.isVisible { floating.panel.orderFrontRegardless(); update() }
+        showTimer(); return true
     }
-    private func window(title: String, size: NSSize, resizable: Bool, controller: NSViewController, recordEditing: Bool = false) -> NSWindow {
-        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
-        if resizable { style.insert(.resizable) }
-        let value: NSWindow
-        if recordEditing {
-            let recordWindow = RecordWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: style, backing: .buffered, defer: false)
-            recordWindow.undoRecordAction = { [weak self] in self?.recordHistory(undo: true) }
-            recordWindow.redoRecordAction = { [weak self] in self?.recordHistory(undo: false) }
-            recordWindow.canUndoRecord = { [weak self] in self?.model.canUndo == true && self?.model.shortcutEnabled == true }
-            recordWindow.canRedoRecord = { [weak self] in self?.model.canRedo == true && self?.model.shortcutEnabled == true }
-            value = recordWindow
-        } else { value = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: style, backing: .buffered, defer: false) }
-        value.title = title; value.contentViewController = controller; value.isReleasedWhenClosed = false
-        if model.isVerification && CommandLine.arguments.contains("--verification-light") {
-            value.appearance = NSAppearance(named: .aqua)
-        }
-        value.setContentSize(size)
-        value.setFrameAutosaveName("StudyTimer.\(title).v1.\(model.isVerification ? "verification" : "main")")
-        value.setContentSize(size); value.center(); return value
+    private func makeMainWindow(controller: NSViewController) -> NSWindow {
+        let size = NSSize(width: 990, height: 704)
+        let window = RecordWindow(contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.undoRecordAction = { [weak self] in self?.recordHistory(undo: true) }
+        window.redoRecordAction = { [weak self] in self?.recordHistory(undo: false) }
+        window.canUndoRecord = { [weak self] in self?.model.page == .statistics && self?.model.canUndo == true && self?.model.shortcutEnabled == true }
+        window.canRedoRecord = { [weak self] in self?.model.page == .statistics && self?.model.canRedo == true && self?.model.shortcutEnabled == true }
+        window.title = "StudyTimer"
+        window.contentViewController = controller
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 780, height: 620)
+        window.setContentSize(size)
+        window.center()
+        window.setFrameAutosaveName("StudyTimer.Workspace.v1.\(model.isVerification ? "verification" : "main")")
+        applyAppearance(to: window)
+        return window
     }
-    @objc private func showStatistics() {
-        model.openedStatistics()
-        if statisticsWindow == nil {
-            let controller = NSHostingController(rootView: StatisticsView(model: model))
+    private func applyAppearance(to window: NSWindow) {
+        let name: NSAppearance.Name = model.preferences.lightInterface ? .aqua : .darkAqua
+        if window.appearance?.name != name { window.appearance = NSAppearance(named: name) }
+    }
+    @objc private func showTimer() {
+        guard model.modalDepth == 0, mainWindow?.attachedSheet == nil else { return }
+        mainWindow?.orderOut(nil)
+        model.mainWindowVisible = false
+        floating.showControls()
+    }
+    @objc private func showSettings() { showMain(.settings) }
+    @objc private func showStatistics() { showMain(.statistics) }
+
+    private func showMain(_ page: MainPage) {
+        guard model.modalDepth == 0, mainWindow?.attachedSheet == nil else { return }
+        model.page = page
+        if page == .statistics { model.openedStatistics() }
+        if mainWindow == nil {
+            let controller = NSHostingController(rootView: MainWindowView(model: model,
+                backup: { [weak self] in self?.exportBackup() }, csv: { [weak self] in self?.exportCSV() },
+                restore: { [weak self] in self?.restoreBackup() }))
             controller.sizingOptions = []
-            statisticsWindow = window(title: "学习统计", size: NSSize(width: 920, height: 650), resizable: true,
-                controller: controller, recordEditing: true)
-            statisticsWindow?.contentMinSize = NSSize(width: 780, height: 620)
+            mainWindow = makeMainWindow(controller: controller)
             for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification,
                          NSWindow.didDeminiaturizeNotification, NSWindow.willCloseNotification] {
-                let observer = NotificationCenter.default.addObserver(forName: name, object: statisticsWindow, queue: .main) { [weak self] notification in
+                let observer = NotificationCenter.default.addObserver(forName: name, object: mainWindow, queue: .main) { [weak self] notification in
                     let isClosing = notification.name == NSWindow.willCloseNotification
                     let isRestoring = notification.name == NSWindow.didDeminiaturizeNotification
                     MainActor.assumeIsolated {
-                        guard let self, let window = self.statisticsWindow else { return }
+                        guard let self, let window = self.mainWindow else { return }
                         if isRestoring { self.model.openedStatistics() }
-                        self.model.statisticsVisible = !isClosing && window.isVisible && window.occlusionState.contains(.visible) && !window.isMiniaturized
+                        self.model.mainWindowVisible = !isClosing && window.isVisible && window.occlusionState.contains(.visible) && !window.isMiniaturized
                     }
                 }
                 occlusionObservers.append(observer)
             }
         }
-        NSApp.activate(ignoringOtherApps: true); statisticsWindow?.makeKeyAndOrderFront(nil)
-        model.statisticsVisible = true
+        if mainWindow?.isMiniaturized == true { mainWindow?.deminiaturize(nil) }
+        NSApp.activate(ignoringOtherApps: true); mainWindow?.makeKeyAndOrderFront(nil)
+        model.mainWindowVisible = true
         if model.isVerification && CommandLine.arguments.contains("--verification-minimum") {
-            statisticsWindow?.setContentSize(NSSize(width: 780, height: 620))
+            mainWindow?.setContentSize(NSSize(width: 780, height: 620))
         }
-    }
-    @objc private func showSettings() {
-        if settingsWindow == nil {
-            settingsWindow = window(title: "设置", size: NSSize(width: 470, height: 470), resizable: false,
-                controller: NSHostingController(rootView: SettingsView(model: model,
-                    backup: { [weak self] in self?.exportBackup() }, csv: { [weak self] in self?.exportCSV() }, restore: { [weak self] in self?.restoreBackup() })))
-        }
-        NSApp.activate(ignoringOtherApps: true); settingsWindow?.makeKeyAndOrderFront(nil)
     }
     private func savePanel(name: String, type: UTType) -> URL? {
         model.modalDepth += 1; defer { model.modalDepth = max(0, model.modalDepth - 1) }
@@ -213,12 +249,12 @@ import StudyTimerCore
         return panel.runModal() == .OK ? panel.url : nil
     }
     private func exportBackup() {
-        guard let url = savePanel(name: "学习计时器备份.json", type: .json) else { return }
-        Task { do { try await model.exportBackup(to: url) } catch { alert("备份失败", detail: error.localizedDescription) } }
+        guard let url = savePanel(name: tr("学习计时器备份.json", "StudyTimer Backup.json"), type: .json) else { return }
+        Task { do { try await model.exportBackup(to: url) } catch { alert(tr("备份失败", "Backup failed"), detail: error.localizedDescription) } }
     }
     private func exportCSV() {
-        guard let url = savePanel(name: "学习时间.csv", type: .commaSeparatedText) else { return }
-        do { try model.exportCSV(to: url) } catch { alert("导出失败", detail: error.localizedDescription) }
+        guard let url = savePanel(name: tr("学习时间.csv", "Study Sessions.csv"), type: .commaSeparatedText) else { return }
+        do { try model.exportCSV(to: url) } catch { alert(tr("导出失败", "Export failed"), detail: error.localizedDescription) }
     }
     private func restoreBackup() {
         model.modalDepth += 1; defer { model.modalDepth = max(0, model.modalDepth - 1) }
@@ -226,20 +262,20 @@ import StudyTimerCore
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             _ = try Backup.decode(Data(contentsOf: url))
-            let confirm = NSAlert(); confirm.messageText = "用备份替换目前的学习记录和设置？"
-            confirm.informativeText = "当前数据会先完整备份到“自动备份／操作前”文件夹。恢复后计时保持暂停。"
-            confirm.addButton(withTitle: "取消"); confirm.addButton(withTitle: "恢复备份")
+            let confirm = NSAlert(); confirm.messageText = tr("用备份替换目前的学习记录和设置？", "Replace the current study history and settings?")
+            confirm.informativeText = tr("当前数据会先完整备份到“自动备份／操作前”文件夹。恢复后计时保持暂停。", "A snapshot will be saved in the local backup folder before restoring. The timer will stay paused.")
+            confirm.addButton(withTitle: tr("取消", "Cancel")); confirm.addButton(withTitle: tr("恢复备份", "Restore Backup"))
             guard confirm.runModal() == .alertSecondButtonReturn else { return }
             Task {
                 do { try await model.restore(from: url); floating.restoreFrameFromPreferences() }
-                catch { alert("恢复失败", detail: error.localizedDescription) }
+                catch { alert(tr("恢复失败", "Restore failed"), detail: error.localizedDescription) }
             }
-        } catch { alert("恢复失败", detail: error.localizedDescription) }
+        } catch { alert(tr("恢复失败", "Restore failed"), detail: error.localizedDescription) }
     }
     private func alert(_ title: String, detail: String) {
         if model != nil { model.modalDepth += 1 }
         defer { if model != nil { model.modalDepth = max(0, model.modalDepth - 1) } }
-        let value = NSAlert(); value.messageText = title; value.informativeText = detail; value.addButton(withTitle: "好")
+        let value = NSAlert(); value.messageText = title; value.informativeText = detail; value.addButton(withTitle: tr("好", "OK"))
         NSApp.activate(ignoringOtherApps: true); value.runModal()
     }
 }

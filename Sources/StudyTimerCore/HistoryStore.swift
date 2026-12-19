@@ -20,6 +20,7 @@ public struct Backup: Codable, Sendable {
         guard version == 2 || (version == 1 && unresolved.isEmpty), createdAt.timeIntervalSince1970.isFinite,
               timer.elapsed.isFinite, timer.elapsed >= 0, timer.checkpointElapsed.isFinite,
               timer.checkpointElapsed >= 0,
+              !timer.isBreak || timer.target == 300,
               timer.target.map({ $0.isFinite && $0 > 0 && $0 <= 31_536_000 && timer.elapsed <= $0 && timer.checkpointElapsed <= $0 }) ?? true,
               preferences.glassOpacity.isFinite, (0...1).contains(preferences.glassOpacity),
               (100...800).contains(preferences.windowWidth), (38...400).contains(preferences.windowHeight),
@@ -86,14 +87,14 @@ public final class HistoryStore {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         guard sqlite3_open_v2(directory.appendingPathComponent("history.sqlite3").path, &db,
                               SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
-            throw StudyError.storage("无法打开数据库")
+            throw StudyError.storage(tr("无法打开数据库", "Cannot open the database"))
         }
         sqlite3_busy_timeout(db, 3000)
         let version = try statement("PRAGMA user_version")
         let result = sqlite3_step(version)
         let schema = sqlite3_column_int(version, 0)
         sqlite3_finalize(version)
-        guard result == SQLITE_ROW, schema <= 2 else { throw StudyError.storage("数据库版本较新，请使用更新版本的应用") }
+        guard result == SQLITE_ROW, schema <= 2 else { throw StudyError.storage(tr("数据库版本较新，请使用更新版本的应用", "This database requires a newer version of StudyTimer")) }
         try execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")
         try transaction {
             try execute("""
@@ -264,7 +265,7 @@ public final class HistoryStore {
 
     /// Resolve queued checkpoints and the clock interruption in one commit.
     @discardableResult public func recoverClock(_ update: TimerUpdate, following queued: [TimerUpdate]) throws -> Date? {
-        guard let correction = update.clockCorrection else { throw StudyError.storage("缺少校时数据") }
+        guard let correction = update.clockCorrection else { throw StudyError.storage(tr("缺少校时数据", "Missing clock adjustment data")) }
         var state = update.state
         try transaction {
             let active = update.interval
@@ -372,9 +373,9 @@ public final class HistoryStore {
                     abs(current.start.timeIntervalSince(before.start)) < 0.000001 &&
                     abs(current.end.timeIntervalSince(before.end)) < 0.000001
             } else { matches = current == nil && change.before == nil }
-            guard matches else { throw StudyError.storage("记录已经变化，请重新打开后再试") }
+            guard matches else { throw StudyError.storage(tr("记录已经变化，请重新打开后再试", "The session changed. Reopen it and try again")) }
             guard try pending(where: change.id).first == change.pendingBefore else {
-                throw StudyError.storage("待校对记录已经变化")
+                throw StudyError.storage(tr("待校对记录已经变化", "The session awaiting review has changed"))
             }
             if let after = change.after {
                 if let original = change.pendingBefore, abs(after.duration - original.duration) > 0.000001 {

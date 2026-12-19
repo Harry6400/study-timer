@@ -36,16 +36,30 @@ public struct StatisticsIndex: Sendable {
         }
         return result.sorted { $0.start < $1.start }
     }
-    public func total(on date: Date, live: StudyInterval? = nil) -> TimeInterval {
-        let day = studyCalendar.dayStart(for: date)
-        var result = seconds[day, default: 0]
-        if let live {
-            result -= parts[day]?[live.id]?.duration ?? 0
-            result += studyCalendar.intervals(on: day, from: [live]).first?.duration ?? 0
+    /// Calendar cells already carry canonical study-day starts. Split the live
+    /// interval once per refresh and never sort rows just to obtain a count.
+    public func metrics(live: StudyInterval?) -> (Date) -> (seconds: TimeInterval, count: Int) {
+        let additions = live.map { studyCalendar.split($0) } ?? []
+        return { day in
+            var total = seconds[day, default: 0]
+            var count = parts[day]?.count ?? 0
+            if let live, let old = parts[day]?[live.id] {
+                total -= old.duration
+                count -= 1
+            }
+            if let current = additions.first(where: { $0.day == day }) {
+                total += current.interval.duration
+                count += 1
+            }
+            return (max(0, total), count)
         }
-        return max(0, result)
+    }
+
+    public func total(on date: Date, live: StudyInterval? = nil) -> TimeInterval {
+        metrics(live: live)(studyCalendar.dayStart(for: date)).seconds
     }
     public func totals(on days: [Date], live: StudyInterval? = nil) -> [DayTotal] {
-        days.map { DayTotal(date: $0, seconds: total(on: $0, live: live)) }
+        let lookup = metrics(live: live)
+        return days.map { DayTotal(date: $0, seconds: lookup(studyCalendar.dayStart(for: $0)).seconds) }
     }
 }

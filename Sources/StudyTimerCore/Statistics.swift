@@ -3,6 +3,7 @@ import Foundation
 public struct DayTotal: Identifiable, Sendable {
     public let date: Date
     public let seconds: TimeInterval
+    public init(date: Date, seconds: TimeInterval) { self.date = date; self.seconds = seconds }
     public var id: Date { date }
     public var hoursLabel: String { String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), seconds / 3600) }
     public func chartLabel(goalMinutes: Int) -> String {
@@ -89,12 +90,12 @@ public struct StudyCalendar: Sendable {
     public func csv(_ records: [StudyInterval]) -> String {
         let day = DateFormatter(); day.calendar = calendar; day.timeZone = calendar.timeZone; day.dateFormat = "yyyy-MM-dd"
         let stamp = ISO8601DateFormatter(); stamp.timeZone = calendar.timeZone
-        var lines = ["记录编号,学习日,开始时间,结束时间,时长秒,来源"]
+        var lines = [tr("记录编号,学习日,开始时间,结束时间,时长秒,来源", "Session ID,Study day,Start,End,Duration (seconds),Source")]
         for record in records.sorted(by: { $0.start < $1.start }) {
             for part in split(record) {
                 lines.append([record.id.uuidString, day.string(from: part.day), stamp.string(from: part.interval.start),
                               stamp.string(from: part.interval.end), String(format: "%.3f", part.interval.duration),
-                              record.source == "manual" ? "补记" : "计时"].joined(separator: ","))
+                              record.source == "manual" ? tr("补记", "Manual") : tr("计时", "Timer")].joined(separator: ","))
             }
         }
         return "\u{feff}" + lines.joined(separator: "\r\n") + "\r\n"

@@ -13,7 +13,7 @@ import StudyTimerCore
         pending?.cancel(); pending = nil; scheduled = false
         center.removePendingNotificationRequests(withIdentifiers: [identifier])
     }
-    func schedule(after seconds: TimeInterval, preferences: Preferences) {
+    func schedule(after seconds: TimeInterval, preferences: Preferences, isBreak: Bool) {
         cancel()
         guard preferences.notifications else { return }
         let requestedAt = ContinuousClock.now
@@ -25,7 +25,9 @@ import StudyTimerCore
                 let remaining = seconds - Double(wait.seconds) - Double(wait.attoseconds) / 1e18
                 guard remaining > 0 else { return }
                 let content = UNMutableNotificationContent()
-                content.title = "学习计时结束"; content.body = "这段学习已记录，休息一下吧。"
+                content.title = isBreak ? tr("休息结束", "Break over") : tr("学习计时结束", "Time’s up")
+                content.body = isBreak ? tr("可以开始下一段学习了。", "Ready for another session?") :
+                    tr("本轮计时结束，休息一下吧。", "Your study session has ended. Take a break.")
                 if preferences.sound { content.sound = .default }
                 let request = UNNotificationRequest(identifier: identifier, content: content,
                     trigger: UNTimeIntervalNotificationTrigger(timeInterval: remaining, repeats: false))

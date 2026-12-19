@@ -1,60 +1,90 @@
 import SwiftUI
 import StudyTimerCore
 
+func sessionCount(_ n: Int) -> String {
+    tr("\(n) 段学习记录", n == 1 ? "1 session" : "\(n) sessions")
+}
+
 private enum CalendarPage: Equatable { case days, months, years }
 
 struct StudyCalendarView: View {
     @Binding var selection: Date
     var compact: Bool
-    var now: Date
     var metrics: ((Date) -> (seconds: TimeInterval, count: Int, goal: Int))?
     var onChoose: (() -> Void)?
     @State private var month: Date
     @State private var page = CalendarPage.days
     @State private var yearPage: Int
     @State private var focusedDay: Date
-    @State private var hoveredDay: Date?
+    @State private var overHeader = false
     @State private var focusedChoice = 1
     @FocusState private var keyboardFocus: Bool
-    private var calendar: StudyCalendar { StudyCalendar() }
-    private var today: Date { calendar.dayStart(for: now) }
+    @Environment(\.colorScheme) private var scheme
+    private let calendar: StudyCalendar
+    private let today: Date
     private var year: Int { calendar.calendar.component(.year, from: month) }
     private var monthNumber: Int { calendar.calendar.component(.month, from: month) }
-    private var cell: CGFloat { compact ? 28 : 36 }
-    private var gap: CGFloat { compact ? 2 : 4 }
+    private var cell: CGFloat { compact ? 30 : 36 }
+    private let gap: CGFloat = 4
     private var contentWidth: CGFloat { cell * 7 + gap * 6 }
 
     init(selection: Binding<Date>, compact: Bool = false, now: Date = Date(),
          metrics: ((Date) -> (seconds: TimeInterval, count: Int, goal: Int))? = nil,
          onChoose: (() -> Void)? = nil) {
-        _selection = selection; self.compact = compact; self.now = now; self.onChoose = onChoose
+        _selection = selection; self.compact = compact; self.onChoose = onChoose
         self.metrics = metrics
-        let calendar = StudyCalendar()
-        let selected = min(calendar.dateAtFour(on: selection.wrappedValue), calendar.dayStart(for: now))
+        calendar = StudyCalendar()
+        today = calendar.dayStart(for: now)
+        let selected = min(calendar.dateAtFour(on: selection.wrappedValue), today)
         _month = State(initialValue: calendar.monthStart(containing: selected))
         _focusedDay = State(initialValue: selected)
         let year = calendar.calendar.component(.year, from: selected)
         _yearPage = State(initialValue: max(1, year - year % 12))
     }
 
+    private func monthLabel(_ value: Int) -> String {
+        tr("\(value)月", ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][value - 1])
+    }
+
     var body: some View {
         VStack(spacing: compact ? 8 : 12) {
-            header
+            HStack(spacing: 4) {
+                if compact && page == .days {
+                    Button { page = .months } label: {
+                        Text(month, format: .dateTime.year().month(.wide)).font(.headline)
+                    }.buttonStyle(HoverButtonStyle(inset: 3, height: 26)).help(tr("选择月份", "Select month"))
+                    Spacer(minLength: 0)
+                    HStack(spacing: 4) {
+                        Button { movePage(-1) } label: { Image(systemName: "chevron.left").frame(width: 22, height: 26) }
+                            .accessibilityLabel(tr("前一月", "Previous month"))
+                        Button { movePage(1) } label: { Image(systemName: "chevron.right").frame(width: 22, height: 26) }
+                            .disabled(!canMoveForward).accessibilityLabel(tr("后一月", "Next month"))
+                    }.buttonStyle(HoverButtonStyle(radius: 6)).opacity(overHeader || keyboardFocus ? 1 : 0.45)
+                } else { header }
+                if compact {
+                    Button(tr("今天", "Today")) { choose(today) }
+                        .controlSize(.small).disabled(selection == today && month == calendar.monthStart(containing: today))
+                }
+            }.onHover { overHeader = $0 }
             switch page {
             case .days:
                 HStack(spacing: gap) {
-                    ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { name in
+                    ForEach(AppLanguage.current == .english ? ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] : ["一", "二", "三", "四", "五", "六", "日"], id: \.self) { name in
                         Text(name).font(.system(size: compact ? 10 : 11, weight: .medium))
-                            .foregroundStyle(.tertiary).frame(width: cell)
+                            .foregroundStyle(.secondary).frame(width: cell)
                     }
                 }.accessibilityHidden(true)
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(cell), spacing: gap), count: 7), spacing: gap) {
-                    ForEach(calendar.monthGrid(containing: month), id: \.self) { day in dayButton(day) }
+                    ForEach(calendar.monthGrid(containing: month), id: \.self) { day in
+                        if compact && !calendar.calendar.isDate(day, equalTo: month, toGranularity: .month) {
+                            Color.clear.frame(height: 28)
+                        } else { dayButton(day) }
+                    }
                 }
             case .months:
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: 3), spacing: compact ? 4 : 8) {
                     ForEach(1...12, id: \.self) { number in
-                        choice("\(number)月", value: number, selected: number == monthNumber,
+                        choice(monthLabel(number), value: number, selected: number == monthNumber,
                                disabled: makeMonth(year: year, month: number) > calendar.monthStart(containing: today)) {
                             showMonth(makeMonth(year: year, month: number))
                         }
@@ -100,7 +130,7 @@ struct StudyCalendarView: View {
             Button { movePage(-1) } label: {
                 Image(systemName: "chevron.left").font(.system(size: compact ? 11 : 13, weight: .semibold))
                     .frame(width: compact ? 24 : 32, height: compact ? 28 : 34)
-            }.help(page == .years ? "前12年" : page == .months ? "前一年" : "前一月")
+            }.help(page == .years ? tr("前12年", "Previous 12 years") : page == .months ? tr("前一年", "Previous year") : tr("前一月", "Previous month"))
             Spacer(minLength: 0)
             if page == .years {
                 Text(String(yearPage) + "–" + String(yearPage + 11)).font(.system(size: compact ? 12 : 14, weight: .semibold)).monospacedDigit()
@@ -108,20 +138,20 @@ struct StudyCalendarView: View {
                 Button {
                     yearPage = max(1, year - year % 12); page = .years
                 } label: {
-                    HStack(spacing: 3) { Text(String(year) + "年"); Image(systemName: "chevron.down").font(.system(size: 8)) }
-                }.accessibilityLabel("选择年份")
+                    HStack(spacing: 3) { Text(String(year) + tr("年", "")); Image(systemName: "chevron.down").font(.system(size: 8)) }
+                }.accessibilityLabel(tr("选择年份", "Select year"))
                 Button { page = page == .months ? .days : .months } label: {
-                    HStack(spacing: 3) { Text("\(monthNumber)月"); Image(systemName: "chevron.down").font(.system(size: 8)) }
-                }.accessibilityLabel("选择月份")
+                    HStack(spacing: 3) { Text(monthLabel(monthNumber)); Image(systemName: "chevron.down").font(.system(size: 8)) }
+                }.accessibilityLabel(tr("选择月份", "Select month"))
             }
             Spacer(minLength: 0)
             Button { movePage(1) } label: {
                 Image(systemName: "chevron.right").font(.system(size: compact ? 11 : 13, weight: .semibold))
                     .frame(width: compact ? 24 : 32, height: compact ? 28 : 34)
             }.disabled(!canMoveForward)
-                .help(page == .years ? "后12年" : page == .months ? "后一年" : "后一月")
-        }.font(.system(size: compact ? 12 : 15, weight: .semibold))
-            .buttonStyle(.borderless).frame(height: compact ? 28 : 36)
+                .help(page == .years ? tr("后12年", "Next 12 years") : page == .months ? tr("后一年", "Next year") : tr("后一月", "Next month"))
+        }.font(.system(size: compact ? 13 : 15, weight: .semibold))
+            .buttonStyle(HoverButtonStyle(inset: 2, height: 26)).frame(height: compact ? 30 : 36)
     }
 
     private func dayButton(_ day: Date) -> some View {
@@ -131,37 +161,36 @@ struct StudyCalendarView: View {
         let disabled = day > today
         let focused = keyboardFocus && calendar.calendar.isDate(day, inSameDayAs: focusedDay)
         let values = disabled ? nil : metrics?(day)
-        let progress = values.map { $0.seconds / (60 * Double($0.goal)) } ?? 0
-        let heat = progress > 0 && inMonth ? Color.teal.opacity(0.10 + 0.30 * min(1, progress)) : .clear
+        let progress = values.map { $0.seconds / (60 * Double($0.goal == 0 ? 480 : $0.goal)) } ?? 0
+        let reached = (values?.goal ?? 0) > 0 && progress >= 1
+        let heat = progress > 0 && inMonth ? StudyStyle.accent(scheme).opacity(0.10 + 0.43 * min(1, progress)) : .clear
         let summary = values.map {
-            "\(TimeInput.format($0.seconds)) · \($0.count) 段\(progress >= 1 ? " · 已达标" : "")"
+            TimeInput.format($0.seconds) + " · " + sessionCount($0.count) + (reached ? tr(" · 已达标", " · Goal met") : "")
         } ?? ""
         return Button { choose(day) } label: {
             Text("\(calendar.calendar.component(.day, from: day))")
-                .font(.system(size: compact ? 12 : 14, weight: selected || current ? .semibold : .regular)).monospacedDigit()
-                .foregroundStyle(selected ? Color.white : Color.primary.opacity(disabled ? 0.2 : inMonth ? 0.9 : 0.38))
-                .frame(width: cell, height: cell)
+                .font(.system(size: compact ? 13 : 14, weight: selected || current ? .bold : .medium)).monospacedDigit()
+                .foregroundStyle(selected ? (scheme == .dark ? StudyStyle.ocean : Color.white) : Color.primary.opacity(disabled ? 0.55 : inMonth ? 1 : 0.38))
+                .frame(width: cell, height: compact ? 28 : cell)
                 .background {
                     RoundedRectangle(cornerRadius: compact ? 6 : 8)
-                        .fill(selected ? Color.accentColor : heat)
-                        .overlay(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hoveredDay == day && !disabled ? 0.08 : 0)))
+                        .fill(selected ? StudyStyle.accent(scheme) : heat)
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if progress >= 1 {
+                    if reached && !compact {
                         Image(systemName: "checkmark").font(.system(size: 7, weight: .bold))
                             .foregroundStyle(selected ? Color.white : .primary).padding(2)
                     }
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: compact ? 6 : 8)
-                        .strokeBorder(current || focused ? Color.accentColor.opacity(selected ? 0.65 : 0.85) : .clear,
+                        .strokeBorder((current && !selected) || focused ? StudyStyle.accent(scheme).opacity(0.85) : .clear,
                                       lineWidth: focused ? 2 : 1)
                 }
                 .contentShape(RoundedRectangle(cornerRadius: 6))
-        }.buttonStyle(.plain).disabled(disabled)
-            .onHover { hoveredDay = $0 && !disabled ? day : nil }
+        }.buttonStyle(HoverButtonStyle(radius: 6)).disabled(disabled)
             .help(summary)
-            .accessibilityLabel(day.formatted(.dateTime.year().month().day().weekday()))
+            .accessibilityLabel(day.formatted(.dateTime.locale(AppLanguage.locale).year().month().day().weekday()))
             .accessibilityValue(summary)
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -174,7 +203,7 @@ struct StudyCalendarView: View {
                 .background(selected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.035),
                             in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(keyboardFocus && focusedChoice == value ? Color.accentColor : .clear, lineWidth: 1))
-        }.buttonStyle(.plain).disabled(disabled).opacity(disabled ? 0.25 : 1)
+        }.buttonStyle(HoverButtonStyle(radius: 6)).disabled(disabled)
     }
 
     private func makeMonth(year: Int, month: Int) -> Date {

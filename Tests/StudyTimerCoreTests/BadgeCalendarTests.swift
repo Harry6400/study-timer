@@ -56,11 +56,28 @@ struct BadgeCalendarTests {
         let body = CGRect(x: 20, y: 12, width: 150, height: 58)
         #expect(FloatingBadgeLayout.frames(above: body, count: 0).isEmpty)
         let single = FloatingBadgeLayout.frames(above: body, count: 1)
-        #expect(single[0].midX == body.midX && single[0].minY == body.maxY - 1)
+        #expect(single[0].midX == body.midX && single[0].minY == body.maxY + 6)
         let pair = FloatingBadgeLayout.frames(above: body, count: 2)
         #expect(pair[0].maxX < pair[1].minX)
         #expect((pair[0].midX + pair[1].midX) / 2 == body.midX)
         #expect(pair[0].width >= 84)
+    }
+
+    @Test func expandedControlsClearBadgesAndFitAtScreenEdges() {
+        let workspace = CGRect(x: -1440, y: 75, width: 1440, height: 825)
+        for count in 0...2 {
+            for origin in [CGPoint(x: -1430, y: 9), CGPoint(x: -180, y: 760), CGPoint(x: -800, y: 390)] {
+                let body = CGRect(origin: origin, size: CGSize(width: 150, height: 58))
+                let group = FloatingBadgeLayout.groupBounds(body: body, count: count)
+                for height in [193.0, 242.0, 277.0] {
+                    let size = CGSize(width: 382, height: height)
+                    let frame = FloatingBadgeLayout.controlsFrame(group: group, size: size, workspace: workspace)
+                    #expect(frame.size == size)
+                    #expect(workspace.contains(frame))
+                    #expect(!frame.intersects(group))
+                }
+            }
+        }
     }
 
     @Test func screenConstraintsIncludeBadgesAtAllEdges() {

@@ -21,11 +21,11 @@ public enum PauseReason: String, Codable, Sendable {
 
     public var title: String {
         switch self {
-        case .manual: "手动暂停"
-        case .sleep: "休眠暂停"
-        case .offline: "断网暂停"
-        case .clockRollback: "时钟回拨"
-        case .daySettlement: "昨日已结算"
+        case .manual: tr("手动暂停", "Paused")
+        case .sleep: tr("休眠暂停", "Asleep")
+        case .offline: tr("断网暂停", "Offline")
+        case .clockRollback: tr("时钟回拨", "Clock reset")
+        case .daySettlement: tr("昨日已结算", "Day ended")
         }
     }
 }
@@ -38,6 +38,8 @@ public struct PendingStudyInterval: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct TimerState: Codable, Equatable, Sendable {
+    public var breakMode: Bool?
+    public var isBreak: Bool { breakMode == true }
     public var target: TimeInterval?
     public var elapsed: TimeInterval = 0
     public var status: TimerStatus = .paused
@@ -78,7 +80,7 @@ public struct ClockCorrection: Sendable {
 public enum TimerTheme: String, Codable, CaseIterable, Sendable {
     case glass, dark, light
     public var title: String {
-        switch self { case .glass: "液态玻璃"; case .dark: "深色"; case .light: "浅色" }
+        switch self { case .glass: tr("液态玻璃", "Glass"); case .dark: tr("深色", "Dark"); case .light: tr("浅色", "Light") }
     }
 }
 
@@ -88,6 +90,21 @@ public struct Preferences: Codable, Equatable, Sendable {
     public static let dailyGoalMinutesRange = 1...1440
     private static let defaultDailyGoalMinutes = 8 * 60
 
+    public var language: AppLanguage = .system
+    public var shortcut: ShortcutChoice = .standard
+    public var presets = [15, 25, 45]
+    public var pauseOffline = true
+    public var pauseOnSleep = true
+    public var cleanShortSessions = true
+    public var goalEnabled = true
+    public static var firstLaunch: Self {
+        var value = Self()
+        value.goalEnabled = false
+        value.pauseOffline = false
+        return value
+    }
+
+    public var lightInterface = false
     public var theme: TimerTheme = .glass
     public var glassOpacity: Double = 0.48
     public var alwaysOnTop = true
@@ -106,16 +123,26 @@ public struct Preferences: Codable, Equatable, Sendable {
     public init() {}
 
     public func hasReachedDailyGoal(seconds: TimeInterval) -> Bool {
-        seconds >= Double(dailyGoalMinutes) * 60
+        goalEnabled && seconds >= Double(dailyGoalMinutes) * 60
     }
 
     private enum CodingKeys: String, CodingKey {
-        case theme, glassOpacity, alwaysOnTop, menuBarTimer, sound, notifications, statisticsLayout, showTodayTotalOnFloatingWindow
+        case language, shortcut, presets, pauseOffline, pauseOnSleep, cleanShortSessions, goalEnabled
+        case lightInterface, theme, glassOpacity, alwaysOnTop, menuBarTimer, sound, notifications, statisticsLayout, showTodayTotalOnFloatingWindow
         case windowX, windowY, windowWidth, windowHeight, automaticBackups, dailyGoalMinutes, showFloatingGoalProgress
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system
+        shortcut = try c.decodeIfPresent(ShortcutChoice.self, forKey: .shortcut) ?? .standard
+        if let values = try c.decodeIfPresent([Int].self, forKey: .presets),
+           values.count == 3, values.allSatisfy({ (1...180).contains($0) }) { presets = values }
+        pauseOffline = try c.decodeIfPresent(Bool.self, forKey: .pauseOffline) ?? true
+        pauseOnSleep = try c.decodeIfPresent(Bool.self, forKey: .pauseOnSleep) ?? true
+        cleanShortSessions = try c.decodeIfPresent(Bool.self, forKey: .cleanShortSessions) ?? true
+        goalEnabled = try c.decodeIfPresent(Bool.self, forKey: .goalEnabled) ?? true
         automaticBackups = try c.decodeIfPresent(Bool.self, forKey: .automaticBackups) ?? true
+        lightInterface = try c.decodeIfPresent(Bool.self, forKey: .lightInterface) ?? false
         theme = try c.decodeIfPresent(TimerTheme.self, forKey: .theme) ?? .glass
         glassOpacity = try c.decodeIfPresent(Double.self, forKey: .glassOpacity) ?? 0.48
         alwaysOnTop = try c.decodeIfPresent(Bool.self, forKey: .alwaysOnTop) ?? true
@@ -139,12 +166,12 @@ public enum StudyError: LocalizedError {
     case invalidInput, invalidInterval, futureInterval, overlapping, invalidBackup, storage(String)
     public var errorDescription: String? {
         switch self {
-        case .invalidInput: "时间格式无效。"
-        case .invalidInterval: "结束时间必须晚于开始时间。"
-        case .futureInterval: "学习记录不能包含未来时间。"
-        case .overlapping: "这段时间与已有记录重叠。"
-        case .invalidBackup: "备份格式或内容无效，当前记录未被替换。"
-        case .storage(let detail): "无法保存学习记录：\(detail)"
+        case .invalidInput: tr("时间格式无效。", "Invalid time format.")
+        case .invalidInterval: tr("结束时间必须晚于开始时间。", "End time must be after the start.")
+        case .futureInterval: tr("学习记录不能包含未来时间。", "Sessions cannot extend into the future.")
+        case .overlapping: tr("这段时间与已有记录重叠。", "This session overlaps an existing one.")
+        case .invalidBackup: tr("备份格式或内容无效，当前记录未被替换。", "Invalid backup. Current records were not replaced.")
+        case .storage(let detail): tr("无法保存学习记录：\(detail)", "Couldn’t save session. \(detail)")
         }
     }
 }
@@ -152,8 +179,12 @@ public enum StudyError: LocalizedError {
 public enum TimeInput {
     public static func spokenDuration(_ seconds: TimeInterval) -> String {
         let total = Int(seconds)
-        if total == 0 { return seconds > 0 ? "不足 1 秒" : "0 秒" }
-        let units = [(total / 3600, "小时"), (total / 60 % 60, "分"), (total % 60, "秒")]
+        if total == 0 { return seconds > 0 ? tr("不足 1 秒", "<1s") : tr("0 秒", "0s") }
+        if AppLanguage.current == .english {
+            return [(total / 3600, "h"), (total / 60 % 60, "m"), (total % 60, "s")]
+                .compactMap { $0.0 == 0 ? nil : "\($0.0)\($0.1)" }.joined(separator: " ")
+        }
+        let units = [(total / 3600, tr("小时", "Hours")), (total / 60 % 60, "分"), (total % 60, "秒")]
         return units.compactMap { $0.0 > 0 ? "\($0.0) \($0.1)" : nil }.joined(separator: " ")
     }
 
@@ -181,10 +212,14 @@ public enum TimeInput {
     }
 
     public static func formatMinutes(_ seconds: TimeInterval) -> String {
-        if seconds < 60 { return "不足 1 分钟" }
+        if seconds < 60 { return tr("不足 1 分钟", "<1 min") }
         let minutes = Int(seconds / 60)
         let hours = minutes / 60
         let remainder = minutes % 60
+        if AppLanguage.current == .english {
+            if hours == 0 { return "\(minutes) min" }
+            return remainder == 0 ? "\(hours)h" : "\(hours)h \(remainder)m"
+        }
         if hours == 0 { return "\(minutes) 分钟" }
         return remainder == 0 ? "\(hours) 小时" : "\(hours) 小时 \(remainder) 分"
     }

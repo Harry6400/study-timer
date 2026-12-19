@@ -9,10 +9,10 @@ private final class InstanceLock {
     init(directory: URL) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let fd = Darwin.open(directory.appendingPathComponent("instance.lock").path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
-        guard fd >= 0 else { throw StudyError.storage("无法创建应用实例锁") }
+        guard fd >= 0 else { throw StudyError.storage(tr("无法创建应用实例锁", "Couldn’t lock the data folder")) }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             Darwin.close(fd)
-            throw StudyError.storage("这个数据目录已在另一个学习计时器中使用，请先退出已有实例")
+            throw StudyError.storage(tr("这个数据目录已在另一个学习计时器中使用，请先退出已有实例", "Another StudyTimer instance is using this folder. Quit it first"))
         }
         descriptor = fd
     }
@@ -37,8 +37,9 @@ private final class InstanceLock {
     let controlsReadout = LiveReadout()
     var statisticsVisible = false {
         didSet {
+            guard statisticsVisible != oldValue else { return }
             if statisticsVisible { statisticsReadout.update(now: now, interval: engine.liveInterval) }
-            if statisticsVisible != oldValue { scheduleStatisticsClock() }
+            scheduleStatisticsClock()
         }
     }
     @Published private(set) var records: [StudyInterval] = []
@@ -47,7 +48,15 @@ private final class InstanceLock {
     @Published private(set) var isMutating = false
     @Published private(set) var settlementPending = false
     @Published private(set) var clockRecoveryPending = false
+    var showFloatingControls: (() -> Void)?
+    var mainWindowVisible = false {
+        didSet { statisticsVisible = mainWindowVisible && page == .statistics }
+    }
+    @Published var page: MainPage = .statistics {
+        didSet { statisticsVisible = mainWindowVisible && page == .statistics }
+    }
     @Published private(set) var statisticsPresentation = 0
+    @Published var shortcutUnavailable = false
     @Published var modalDepth = 0
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
@@ -66,11 +75,18 @@ private final class InstanceLock {
     }
     @Published var preferences: Preferences {
         didSet {
+            if preferences.language != oldValue.language {
+                preferences.language.activate()
+                scheduleReminder()
+            }
             if let data = try? JSONEncoder().encode(preferences) { defaults.set(data, forKey: "preferences") }
-            if oldValue.showTodayTotalOnFloatingWindow != preferences.showTodayTotalOnFloatingWindow { configureTicker() }
             if !oldValue.automaticBackups && preferences.automaticBackups { queueDailyBackup() }
             onUpdate?()
         }
+    }
+    var didLearnControls: Bool {
+        get { defaults.bool(forKey: "learnedControls") }
+        set { defaults.set(newValue, forKey: "learnedControls") }
     }
     let isVerification = CommandLine.arguments.contains("--data-directory") || Bundle.main.object(forInfoDictionaryKey: "StudyTimerVerificationDirectory") != nil
     var onUpdate: (() -> Void)?
@@ -115,7 +131,16 @@ private final class InstanceLock {
                 .appendingPathComponent("StudyTimer", isDirectory: true)
             defaults = .standard
         }
-        preferences = defaults.data(forKey: "preferences").flatMap { try? JSONDecoder().decode(Preferences.self, from: $0) } ?? Preferences()
+        let saved = defaults.data(forKey: "preferences")
+        let isNew = saved == nil && !FileManager.default.fileExists(atPath: directory.appendingPathComponent("history.sqlite3").path)
+        let initial = saved.flatMap { try? JSONDecoder().decode(Preferences.self, from: $0) }
+            ?? (isNew ? .firstLaunch : Preferences())
+        preferences = initial
+        if isNew { defaults.set(try JSONEncoder().encode(initial), forKey: "preferences") }
+        if directoryOverride == nil {
+            initial.language.activate()
+            if !isNew && defaults.object(forKey: "learnedControls") == nil { defaults.set(true, forKey: "learnedControls") }
+        }
         instanceLock = try InstanceLock(directory: directory)
         store = try HistoryStore(directory: directory, now: time.date)
         engine = TimerEngine(state: try store.timerState(), time: time, calendar: currentCalendar)
@@ -124,12 +149,12 @@ private final class InstanceLock {
         records = loaded
         pendingIntervals = try store.pendingIntervals()
         backups = BackupService(directory: directory)
-        notifications = directoryOverride == nil ? NotificationService() : nil
-        networkMonitor = directoryOverride == nil ? NWPathMonitor() : nil
+        notifications = directoryOverride == nil && !isVerification ? NotificationService() : nil
+        networkMonitor = directoryOverride == nil && !isVerification ? NWPathMonitor() : nil
         lastBackup = defaults.object(forKey: "lastAutomaticBackup") as? Date
         if let recovered = engine.recoveredAt {
-            let formatter = DateFormatter(); formatter.dateFormat = "M月d日 HH:mm:ss"
-            message = "上次未正常退出，已恢复到 \(formatter.string(from: recovered)) 并暂停。"
+            let formatter = DateFormatter(); formatter.locale = AppLanguage.locale; formatter.dateFormat = tr("M月d日 HH:mm:ss", "MMM d HH:mm:ss")
+            message = tr("上次未正常退出，已恢复到 \(formatter.string(from: recovered)) 并暂停。", "Unexpected quit. Recovered to \(formatter.string(from: recovered)) and paused.")
         }
         if let update = engine.initialUpdate {
             settlementPending = engine.settledOnLoad
@@ -158,7 +183,7 @@ private final class InstanceLock {
     func total(on date: Date, live: StudyInterval? = nil) -> TimeInterval { index.total(on: date, live: live) }
     func totals(on days: [Date], live: StudyInterval? = nil) -> [DayTotal] { index.totals(on: days, live: live) }
     func liveAffects(_ days: [Date]) -> Bool {
-        guard let start = engine.state.activeStart else { return false }
+        guard !engine.state.isBreak, let start = engine.state.activeStart else { return false }
         let now = engine.liveInterval?.end ?? self.now
         let calendar = studyCalendar
         return days.contains { $0 <= now && calendar.nextDay($0) > start }
@@ -175,16 +200,23 @@ private final class InstanceLock {
         return state.status == .paused && state.pauseReason == nil && state.elapsed == 0 && state.target == nil && state.savedThrough == nil
     }
     var isRunning: Bool { engine.state.status == .running }
-    var activeID: UUID? { engine.state.activeID }
+    var activeID: UUID? { engine.state.isBreak ? nil : engine.state.activeID }
     var timerWriteBlocked: Bool { settlementPending || clockRecoveryPending }
     var shortcutEnabled: Bool { modalDepth == 0 && !isMutating && !timerWriteBlocked }
     var backupDirectory: URL { directory.appendingPathComponent("自动备份", isDirectory: true) }
     var statusText: String {
-        if settlementPending { return "日结算待保存" }
-        if clockRecoveryPending { return "校时记录待保存" }
+        if settlementPending { return tr("日结算待保存", "Day end pending") }
+        if clockRecoveryPending { return tr("校时记录待保存", "Clock correction pending") }
+        if engine.state.isBreak {
+            switch engine.state.status {
+            case .completed: return tr("休息结束", "Break over")
+            case .running: return tr("休息中", "On break")
+            case .paused: break
+            }
+        }
         if let reason = engine.state.pauseReason { return reason.title }
-        if isReady { return "准备开始" }
-        return switch engine.state.status { case .running: "计时中"; case .paused: "已暂停"; case .completed: "已完成" }
+        if isReady { return tr("准备开始", "Ready") }
+        return switch engine.state.status { case .running: tr("计时中", "Running"); case .paused: tr("已暂停", "Paused"); case .completed: tr("已完成", "Complete") }
     }
     func start(text: String) throws {
         reconcileDay()
@@ -193,6 +225,13 @@ private final class InstanceLock {
         pauseTimer.clear(); persist(engine.start(target: target))
         scheduleReminder(); transition()
     }
+    func startBreak() {
+        reconcileDay()
+        guard shortcutEnabled, engine.state.status == .completed, !engine.state.isBreak else { return }
+        pauseTimer.clear()
+        persist(engine.startBreak())
+        scheduleReminder(); transition(); queueDailyBackup()
+    }
     func toggle() {
         let wasRunning = isRunning
         reconcileDay()
@@ -200,6 +239,10 @@ private final class InstanceLock {
         if wasRunning && !isRunning { return }
         if isRunning {
             pauseRunning(.manual)
+            return
+        }
+        if engine.state.isBreak && engine.state.status == .completed {
+            try? start(text: "0")
             return
         }
         pauseTimer.clear(); persist(engine.resume()); scheduleReminder()
@@ -225,7 +268,7 @@ private final class InstanceLock {
     func networkAvailabilityChanged(_ available: Bool) {
         let lostConnection = networkAvailable == true && !available
         networkAvailable = available
-        if lostConnection { pauseForInterruption(.offline) }
+        if lostConnection && preferences.pauseOffline { pauseForInterruption(.offline) }
     }
     func resumeAfterUpdate() {
         reconcileDay()
@@ -248,7 +291,7 @@ private final class InstanceLock {
     }
     private func scheduleReminder() {
         if let remaining = countdownReminderDelay {
-            notifications?.schedule(after: remaining, preferences: preferences)
+            notifications?.schedule(after: remaining, preferences: preferences, isBreak: engine.state.isBreak)
         } else { notifications?.cancel() }
     }
     var countdownReminderDelay: TimeInterval? {
@@ -268,7 +311,10 @@ private final class InstanceLock {
     private func publishReadings() {
         let now = self.now, live = engine.liveInterval
         controlsReadout.update(now: now, interval: live)
-        if statisticsVisible { statisticsReadout.update(now: now, interval: live) }
+        if statisticsVisible && (live != nil || statisticsReadout.interval != nil ||
+            floor(now.timeIntervalSinceReferenceDate / 60) != floor(statisticsReadout.now.timeIntervalSinceReferenceDate / 60)) {
+            statisticsReadout.update(now: now, interval: live)
+        }
     }
     private func scheduleStatisticsClock() {
         statisticsClock?.invalidate(); statisticsClock = nil
@@ -334,7 +380,7 @@ private final class InstanceLock {
                     history.clear(); canUndo = false; canRedo = false
                     continue
                 }
-                let cutoff = next.isDaySettlement ? studyCalendar.dayStart(for: now) : nil
+                let cutoff = next.isDaySettlement && preferences.cleanShortSessions ? studyCalendar.dayStart(for: now) : nil
                 let removed = try store.save(next, clearingShortIntervalsThrough: cutoff)
                 if let interval = next.interval, interval.id != activeID, !removed.contains(interval.id) {
                     index.replace(id: interval.id, with: interval); records = index.records
@@ -346,21 +392,24 @@ private final class InstanceLock {
                 if cutoff != nil { shortCleanupPending = false }
                 pendingWrites.removeFirst()
             }
+            if !preferences.cleanShortSessions { shortCleanupPending = false }
             if shortCleanupPending {
                 let removed = try store.clearShortIntervals(endingBy: studyCalendar.dayStart(for: now))
                 removeShortIntervalsFromIndex(removed)
                 shortCleanupPending = false
             }
             let wasBlocked = timerWriteBlocked || saveFailure != nil
-            lastCheckpoint = .now; settlementPending = false; clockRecoveryPending = false
+            lastCheckpoint = .now
+            if settlementPending { settlementPending = false }
+            if clockRecoveryPending { clockRecoveryPending = false }
             if wasBlocked {
                 saveFailure = nil
                 configureTicker(); queueDailyBackup()
             }
             return true
         } catch {
-            let prefix = clockRecoveryPending ? "校时记录尚未保存：" : settlementPending ? "凌晨4点结算尚未保存：" :
-                shortCleanupPending ? "短时段清理尚未保存：" : ""
+            let prefix = clockRecoveryPending ? tr("校时记录尚未保存：", "Clock adjustment pending. ") : settlementPending ? tr("凌晨4点结算尚未保存：", "04:00 update pending. ") :
+                shortCleanupPending ? tr("短时段清理尚未保存：", "Cleanup pending. ") : ""
             let detail = prefix + error.localizedDescription
             if saveFailure != detail { saveFailure = detail }
             configureTicker(); return false
@@ -397,8 +446,8 @@ private final class InstanceLock {
         index = StatisticsIndex(records: records, calendar: studyCalendar); objectWillChange.send()
         scheduleBoundary(); scheduleStatisticsClock(); publishReadings(); onUpdate?()
     }
-    @objc func willSleep() { pauseForInterruption(.sleep) }
-    @objc func screensDidSleep() { pauseForInterruption(.sleep) }
+    @objc func willSleep() { if preferences.pauseOnSleep { pauseForInterruption(.sleep) } }
+    @objc func screensDidSleep() { if preferences.pauseOnSleep { pauseForInterruption(.sleep) } }
     @objc func didWake() { calendarChanged(); synchronizeTime() }
     func openedStatistics() {
         synchronizeTime(); statisticsPresentation &+= 1
@@ -437,8 +486,8 @@ private final class InstanceLock {
     func clearShortIntervals(on day: Date, confirmed: Set<UUID>) throws {
         reconcileDay()
         guard day == studyDay, day == studyCalendar.dayStart(for: now) else { return }
-        guard !timerWriteBlocked && pendingWrites.isEmpty else { throw StudyError.storage("计时记录尚未保存，请稍后重试") }
-        guard !isMutating else { throw StudyError.storage("正在处理上一项操作") }
+        guard !timerWriteBlocked && pendingWrites.isEmpty else { throw StudyError.storage(tr("计时记录尚未保存，请稍后重试", "Waiting for a session to save. Try again shortly")) }
+        guard !isMutating else { throw StudyError.storage(tr("正在处理上一项操作", "Another operation is in progress")) }
         let candidates = shortIntervalIDsToday.intersection(confirmed)
         guard !candidates.isEmpty else { return }
         let removed = try store.clearShortIntervals(endingBy: now, startingAt: day, matching: candidates)
@@ -459,15 +508,15 @@ private final class InstanceLock {
     private func perform(_ change: RecordChange, mode: Int) async throws {
         reconcileDay()
         guard !timerWriteBlocked else { throw StudyError.storage(statusText) }
-        guard !isMutating else { throw StudyError.storage("正在处理上一项操作") }
+        guard !isMutating else { throw StudyError.storage(tr("正在处理上一项操作", "Another operation is in progress")) }
         guard change.before != change.after else { return }
-        guard change.id != activeID else { throw StudyError.storage("请先暂停，再修改当前时段") }
+        guard change.id != activeID else { throw StudyError.storage(tr("请先暂停，再修改当前时段", "Pause before editing this session")) }
         isMutating = true; defer { isMutating = false }
         if let after = change.after { try HistoryStore.validate(after, against: liveRecords, now: now) }
-        guard pendingWrites.isEmpty else { throw StudyError.storage("计时检查点尚未保存，请稍后重试") }
+        guard pendingWrites.isEmpty else { throw StudyError.storage(tr("计时检查点尚未保存，请稍后重试", "Waiting for a checkpoint. Try again shortly")) }
         if preferences.automaticBackups { try await beforeChangeBackup() }
         reconcileDay()
-        guard !timerWriteBlocked && pendingWrites.isEmpty else { throw StudyError.storage("计时记录尚未保存，请稍后重试") }
+        guard !timerWriteBlocked && pendingWrites.isEmpty else { throw StudyError.storage(tr("计时记录尚未保存，请稍后重试", "Waiting for a session to save. Try again shortly")) }
         if let after = change.after { try HistoryStore.validate(after, against: liveRecords, now: now) }
         try store.apply(change, now: now)
         index.replace(id: change.id, with: change.after); records = index.records
@@ -487,7 +536,7 @@ private final class InstanceLock {
     }
     private func backupSucceeded(_ date: Date) {
         lastBackup = date; backupError = nil; defaults.set(date, forKey: "lastAutomaticBackup")
-        if notice?.hasPrefix("自动备份失败：") == true { notice = nil }
+        if notice?.hasPrefix("自动备份失败：") == true || notice?.hasPrefix("Automatic backup failed. ") == true { notice = nil }
     }
     private func beforeChangeBackup() async throws {
         do {
@@ -495,7 +544,7 @@ private final class InstanceLock {
             guard !clockRecoveryPending else { throw StudyError.storage(statusText) }
             backupSucceeded(try await backups.beforeChange(backup))
         }
-        catch { backupError = error.localizedDescription; throw StudyError.storage("操作前备份失败，记录未更改。\(error.localizedDescription)") }
+        catch { backupError = error.localizedDescription; throw StudyError.storage(tr("操作前备份失败，记录未更改。\(error.localizedDescription)", "Snapshot failed. Records are unchanged. \(error.localizedDescription)")) }
     }
     private func queueDailyBackup() {
         guard preferences.automaticBackups else { return }
@@ -511,7 +560,7 @@ private final class InstanceLock {
                 do { self.backupSucceeded(try await self.backups.daily(backup)) }
                 catch {
                     let detail = error.localizedDescription
-                    if self.backupError != detail { self.message = "自动备份失败：" + detail }
+                    if self.backupError != detail { self.message = tr("自动备份失败：", "Automatic backup failed. ") + detail }
                     self.backupError = detail
                 }
             }
@@ -531,7 +580,7 @@ private final class InstanceLock {
     func restore(from url: URL) async throws {
         reconcileDay()
         guard !timerWriteBlocked else { throw StudyError.storage(statusText) }
-        guard !isMutating else { throw StudyError.storage("正在处理上一项操作") }
+        guard !isMutating else { throw StudyError.storage(tr("正在处理上一项操作", "Another operation is in progress")) }
         let replacement = try Backup.decode(Data(contentsOf: url), now: now)
         isMutating = true; defer { isMutating = false }
         // 完整恢复无论自动备份开关如何，始终先保留原始数据。
@@ -543,13 +592,13 @@ private final class InstanceLock {
         engine = TimerEngine(state: try store.timerState(), time: time, calendar: studyCalendar)
         let loaded = try store.intervals(); index = StatisticsIndex(records: loaded, calendar: studyCalendar); records = loaded
         pendingIntervals = try store.pendingIntervals()
+        preferences = replacement.preferences
         if let update = engine.initialUpdate {
             settlementPending = engine.settledOnLoad
             persist(update)
         }
         restorePauseReadout()
         history.clear(); canUndo = false; canRedo = false
-        preferences = replacement.preferences
         reconcileDay(); transition(); queueDailyBackup()
     }
 }

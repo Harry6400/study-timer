@@ -350,6 +350,7 @@ private final class ModelClock: TimeSource {
         let dir = folder(); defer { cleanup(dir) }
         let time = ModelClock("2026-11-10T14:00:00+08:00")
         let model = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
+        model.preferences.pauseOffline = true
         try model.start(text: "0")
         model.networkAvailabilityChanged(false)
         #expect(model.isRunning)
@@ -379,6 +380,7 @@ private final class ModelClock: TimeSource {
         let dir = folder(); defer { cleanup(dir) }
         let time = ModelClock("2026-11-10T14:00:00+08:00")
         let model = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
+        model.preferences.goalEnabled = true
         let day = model.studyDay
         let record = StudyInterval(start: day, end: day.addingTimeInterval(28_798), source: "manual")
         try await model.saveInterval(record)

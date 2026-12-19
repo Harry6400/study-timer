@@ -111,7 +111,7 @@ import StudyTimerCore
         #expect(names(450, 730) == ["上午"])
         #expect(names(773, 897) == ["中午", "下午"])
         #expect(names(905, 998) == ["下午"])
-        #expect(names(1080, 1117) == ["晚饭", "晚上"])
+        #expect(names(1080, 1117) == ["傍晚", "晚上"])
         #expect(names(1430, 1680) == ["深夜"])
         #expect(names(1365, 1365) == ["深夜"])
     }

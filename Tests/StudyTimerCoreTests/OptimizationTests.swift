@@ -5,6 +5,20 @@ import Testing
 struct OptimizationTests {
     let calendar = StudyCalendar(timeZone: TimeZone(identifier: "Asia/Shanghai")!)
     private func date(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
+    @Test func metricsReplaceCheckpointsAndSplitAtFour() {
+        let start = date("2026-01-01T03:55:00+08:00")
+        let saved = StudyInterval(start: start, end: start.addingTimeInterval(120))
+        let live = StudyInterval(id: saved.id, start: start, end: start.addingTimeInterval(480))
+        let index = StatisticsIndex(records: [saved], calendar: calendar)
+        let lookup = index.metrics(live: live)
+        let first = calendar.dayStart(for: start)
+        let second = calendar.nextDay(first)
+        #expect(lookup(first).seconds == 300 && lookup(first).count == 1)
+        #expect(lookup(second).seconds == 180 && lookup(second).count == 1)
+        #expect(lookup(calendar.nextDay(second)).count == 0)
+        #expect(index.metrics(live: nil)(first).seconds == 120)
+    }
+
     @Test func indexMatchesReferenceAcrossDaysAndEdits() {
         let first = date("2026-01-01T03:30:00+08:00")
         let records = (0..<180).map { i in

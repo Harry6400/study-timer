@@ -34,7 +34,7 @@ public final class TimerEngine {
         if time.date >= nextStudyDayBoundary {
             // 程序未运行期间不补算：只截取已经保存的检查点段。
             var savedInterval: StudyInterval?
-            if state.status == .running, let start = state.activeStart, let id = state.activeID {
+            if !state.isBreak, state.status == .running, let start = state.activeStart, let id = state.activeID {
                 let end = start.addingTimeInterval(max(0, state.checkpointElapsed - state.elapsed))
                 savedInterval = StudyInterval(id: id, start: start, end: end)
             }
@@ -138,7 +138,7 @@ public final class TimerEngine {
         return interval.end > interval.start ? interval : nil
     }
     private var projectedInterval: StudyInterval? {
-        guard state.status == .running, let start = state.activeStart, let id = state.activeID else { return nil }
+        guard !state.isBreak, state.status == .running, let start = state.activeStart, let id = state.activeID else { return nil }
         let end = start.addingTimeInterval(max(0, elapsed - state.elapsed))
         return end > start ? StudyInterval(id: id, start: start, end: end) : nil
     }
@@ -153,7 +153,7 @@ public final class TimerEngine {
             let projected = start.addingTimeInterval(max(0, current - state.elapsed))
             let wall = time.date
             let end = projected.timeIntervalSince(wall) <= 0.5 ? min(projected, wall) : projected
-            interval = end > start ? StudyInterval(id: id, start: start, end: end) : nil
+            interval = !state.isBreak && end > start ? StudyInterval(id: id, start: start, end: end) : nil
             saved.status = state.target.map { current >= $0 } == true ? .completed : .paused
         } else { interval = nil }
         saved.elapsed = current; saved.checkpointElapsed = current; saved.checkpoint = time.date
@@ -166,6 +166,13 @@ public final class TimerEngine {
         state = freshState(target: target)
         beginSegment()
         return TimerUpdate(state: state, interval: previous)
+    }
+
+    @discardableResult public func startBreak() -> TimerUpdate {
+        var update = start(target: 300)
+        state.breakMode = true
+        update.state = state
+        return update
     }
 
     @discardableResult public func resume(allowNewDay: Bool = true) -> TimerUpdate {
@@ -208,7 +215,9 @@ public final class TimerEngine {
 
     @discardableResult public func reset() -> TimerUpdate {
         let previous = pause().interval
+        let mode = state.breakMode
         state = freshState(target: state.target)
+        state.breakMode = mode
         return TimerUpdate(state: state, interval: previous)
     }
 

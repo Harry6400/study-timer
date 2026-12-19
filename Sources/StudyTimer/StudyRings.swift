@@ -23,7 +23,7 @@ struct DayStudyRings: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let gap: CGFloat = compact ? 8 : 28
+            let gap: CGFloat = selection != nil ? 28 : compact ? 20 : 58
             let size = min(diameter, (geometry.size.width - gap) / 2)
             let clock = StudyClock(day: date, calendar: calendar)
             HStack(spacing: gap) {
@@ -58,24 +58,24 @@ private struct StudyArcStroke: View {
     let radius: CGFloat
     let inset: CGFloat
     let lineWidth: CGFloat
-    let paint: AngularGradient
+    let paint: AnyShapeStyle
+    var extendCaps = false
     var selected = false
 
     var body: some View {
         let outerWidth = lineWidth + (selected ? 2 : 1.5)
         let secondsPerPoint = StudyClock.halfDay / (2 * Double.pi * radius)
-        let padding = outerWidth / 2 * secondsPerPoint
+        let padding = extendCaps ? 0 : outerWidth / 2 * secondsPerPoint
         let rounded = range.upperBound - range.lowerBound > 2 * padding
         let path = ClockArc(range: rounded ? (range.lowerBound + padding)...(range.upperBound - padding) : range,
                             inset: inset)
         let cap: CGLineCap = rounded ? .round : .butt
         return ZStack {
-            path.stroke(Color.primary.opacity(selected ? 0.7 : 0.3), style: StrokeStyle(lineWidth: outerWidth, lineCap: cap))
+            if selected { path.stroke(Color.primary.opacity(0.7), style: StrokeStyle(lineWidth: outerWidth, lineCap: cap)) }
             path.stroke(paint, style: StrokeStyle(lineWidth: lineWidth, lineCap: cap))
             if range.upperBound - range.lowerBound < 3 * secondsPerPoint {
                 let a = StudyClock.angle(for: (range.lowerBound + range.upperBound) / 2)
-                let (red, green, blue) = StudyDayPalette.rgb(at: 4 + range.lowerBound / 3600)
-                Circle().fill(Color(red: red, green: green, blue: blue))
+                Circle().fill(paint)
                     .overlay(Circle().stroke(Color.primary.opacity(0.65), lineWidth: 1))
                     .frame(width: selected ? 7 : 5, height: selected ? 7 : 5)
                     .offset(x: radius * cos(a), y: radius * sin(a))
@@ -91,14 +91,14 @@ private struct LiveRingArc: View {
     let inset: CGFloat
     let lineWidth: CGFloat
     let radius: CGFloat
-    let gradient: AngularGradient
+    let gradient: AnyShapeStyle
     let highlightedID: UUID?
     var body: some View {
         if let live = readout.interval, let range = clock.clippedOffsets(live, ring: ring) {
             StudyArcStroke(range: range, radius: radius, inset: inset, lineWidth: lineWidth,
                            paint: gradient, selected: highlightedID == live.id)
                 .opacity(highlightedID != nil && highlightedID != live.id ? 0.5 : 1)
-                .allowsHitTesting(false).accessibilityLabel("计时中的学习记录")
+                .allowsHitTesting(false).accessibilityLabel(tr("计时中的学习记录", "Current session"))
         }
     }
 }
@@ -133,8 +133,8 @@ private struct StudyRing: View {
 
     private var lower: Double { Double(ring) * StudyClock.halfDay }
     private var upper: Double { lower + StudyClock.halfDay }
-    private var inset: CGFloat { compact ? 19 : 32 }
-    private var lineWidth: CGFloat { compact ? 9 : selection == nil ? 12 : 15 }
+    private var inset: CGFloat { selection != nil ? 32 : compact ? 12 : 19 }
+    private var lineWidth: CGFloat { compact ? 9 : 15 }
     private var space: String { "study-clock-\(ring)" }
     private var markers: [Int] { StudyDayPart.markerMinutes(onRing: ring) }
     private var gradient: AngularGradient {
@@ -154,7 +154,7 @@ private struct StudyRing: View {
             let size = geometry.size.width
             let radius = max(1, size / 2 - inset)
             ZStack {
-                Circle().stroke(.quaternary, lineWidth: lineWidth)
+                Circle().stroke(.primary.opacity(0.1), lineWidth: lineWidth)
                     .padding(inset)
                 if let onVacantTime {
                     Circle().stroke(.clear, lineWidth: lineWidth).padding(inset)
@@ -172,21 +172,21 @@ private struct StudyRing: View {
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
-                ForEach(intervals.filter { $0.id != selection?.wrappedValue.id }) { entry in
-                    if let range = clock.clippedOffsets(entry, ring: ring) {
+                ForEach(Array(intervals.enumerated()), id: \.element.id) { index, entry in
+                    if entry.id != selection?.wrappedValue.id, let range = clock.clippedOffsets(entry, ring: ring) {
                         if let draft = selection?.wrappedValue, entry.start < draft.end && entry.end > draft.start {
                             ClockArc(range: range, inset: inset)
                                 .stroke(.red, style: StrokeStyle(lineWidth: lineWidth + 8, dash: [3, 2]))
-                                .allowsHitTesting(false).accessibilityLabel("时间冲突")
+                                .allowsHitTesting(false).accessibilityLabel(tr("时间冲突", "Time conflict"))
                         } else {
-                            recordArc(entry, range: range, radius: radius)
+                            recordArc(entry, index: index, range: range, radius: radius)
                                 .opacity(selection != nil ? 0.22 : highlightedID != nil && highlightedID != entry.id ? 0.5 : 1)
                         }
                     }
                 }
                 if let liveReadout {
                     LiveRingArc(readout: liveReadout, clock: clock, ring: ring, inset: inset,
-                                lineWidth: lineWidth, radius: radius, gradient: gradient, highlightedID: highlightedID)
+                                lineWidth: lineWidth, radius: radius, gradient: AnyShapeStyle(StudyStyle.tone(intervals.count)), highlightedID: highlightedID)
                 }
                 if let selection, let range = clock.clippedOffsets(selection.wrappedValue, ring: ring)
                     ?? dragState.flatMap({ clock.clippedOffsets($0.original, ring: ring) }) {
@@ -198,9 +198,18 @@ private struct StudyRing: View {
                         .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) {
                             locksDuration ? adjustByKey($0, target: .move) : .ignored
                         }
-                        .help("学习记录")
+                        .help(tr("学习记录", "Study session"))
                 }
-                clockMarks(size: size, radius: radius)
+                if selection != nil {
+                    clockMarks(size: size, radius: radius)
+                } else {
+                    ForEach(0..<12, id: \.self) { mark in
+                        Capsule().fill(.primary.opacity(mark % 3 == 0 ? 0.6 : 0.28))
+                            .frame(width: 1.5, height: mark % 3 == 0 ? 7 : 3)
+                            .offset(y: -(radius + (compact ? 10 : 16)))
+                            .rotationEffect(.degrees(Double(mark) * 30)).allowsHitTesting(false)
+                    }
+                }
                 if let clockReadout {
                     ReadoutContent(readout: clockReadout) { now, _ in
                         clockFace(now: now, size: size, radius: radius)
@@ -223,7 +232,7 @@ private struct StudyRing: View {
                          if hoveredArc != id { hoveredArc = id; onRecordHover?(id) }
                          if id == nil, let date = clock.date(atAngle: angle, ring: ring) {
                              if vacancy?.start != date { vacancy = previewAt?(date) }
-                         } else { vacancy = nil }
+                         } else if vacancy != nil { vacancy = nil }
                          return
                      }
                  }
@@ -236,7 +245,7 @@ private struct StudyRing: View {
     }
 
     private func clearHover() {
-        vacancy = nil
+        if vacancy != nil { vacancy = nil }
         if hoveredArc != nil { hoveredArc = nil; onRecordHover?(nil) }
     }
 
@@ -260,17 +269,30 @@ private struct StudyRing: View {
     }
 
     private func arcLayers(_ range: ClosedRange<Double>, radius: CGFloat, selected: Bool = false) -> some View {
-        StudyArcStroke(range: range, radius: radius, inset: inset, lineWidth: lineWidth, paint: gradient, selected: selected)
+        StudyArcStroke(range: range, radius: radius, inset: inset, lineWidth: lineWidth, paint: AnyShapeStyle(gradient), selected: selected)
     }
 
-    private func recordArc(_ entry: StudyInterval, range: ClosedRange<Double>, radius: CGFloat) -> some View {
-        arcLayers(range, radius: radius, selected: highlightedID == entry.id)
+    // Use the full sweep for isolated sessions. Keep end caps inside dense
+    // sessions and the editor so adjacent sessions remain distinguishable.
+    private func canExtend(_ index: Int, radius: CGFloat) -> Bool {
+        guard selection == nil else { return false }
+        let entry = intervals[index]
+        let clearance = (lineWidth + 2) * StudyClock.halfDay / (2 * Double.pi * radius)
+        if index > 0 && entry.start.timeIntervalSince(intervals[index - 1].end) < clearance { return false }
+        let next = index + 1 < intervals.count ? intervals[index + 1].start : liveReadout?.interval?.start
+        return next.map { $0.timeIntervalSince(entry.end) >= clearance } ?? true
+    }
+
+    private func recordArc(_ entry: StudyInterval, index: Int, range: ClosedRange<Double>, radius: CGFloat) -> some View {
+        StudyArcStroke(range: range, radius: radius, inset: inset, lineWidth: lineWidth,
+                       paint: AnyShapeStyle(StudyStyle.tone(index)), extendCaps: canExtend(index, radius: radius),
+                       selected: highlightedID == entry.id)
             .contentShape(ClockArc(range: range, inset: inset).stroke(style: StrokeStyle(lineWidth: lineWidth + 10)))
             .onTapGesture { if entry.id != activeID { onSelect?(entry) } }
-            .help("\(entry.start.formatted(date: .omitted, time: .standard))–\(entry.end.formatted(date: .omitted, time: .standard))\(entry.id == activeID ? " · 计时中" : "")")
+            .help("\(entry.start.formatted(.dateTime.locale(AppLanguage.locale).hour().minute().second()))–\(entry.end.formatted(.dateTime.locale(AppLanguage.locale).hour().minute().second()))\(entry.id == activeID ? tr(" · 计时中", " · Running") : "")")
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("学习记录")
-            .accessibilityValue("\(entry.start.formatted()) 至 \(entry.end.formatted())")
+            .accessibilityLabel(tr("学习记录", "Study session"))
+            .accessibilityValue(tr("\(entry.start.formatted(Date.FormatStyle(date: .numeric, time: .standard, locale: AppLanguage.locale))) 至 \(entry.end.formatted(Date.FormatStyle(date: .numeric, time: .standard, locale: AppLanguage.locale)))", "\(entry.start.formatted(Date.FormatStyle(date: .numeric, time: .standard, locale: AppLanguage.locale))) to \(entry.end.formatted(Date.FormatStyle(date: .numeric, time: .standard, locale: AppLanguage.locale)))"))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { if entry.id != activeID { onSelect?(entry) } }
     }
@@ -279,8 +301,8 @@ private struct StudyRing: View {
         if let now, let offset = clock.currentOffset(at: now, ring: ring) {
             let components = clock.calendar.calendar.dateComponents([.hour, .minute], from: now)
             let time = String(format: "%02d:%02d", components.hour ?? 0, components.minute ?? 0)
-            currentTimeMarker(offset: offset, size: size, radius: radius)
-            centerLabel(currentTime: time)
+            if selection != nil { currentTimeMarker(offset: offset, size: size, radius: radius) }
+            centerLabel(currentTime: selection != nil ? time : nil)
         } else {
             centerLabel(currentTime: nil)
         }
@@ -331,26 +353,27 @@ private struct StudyRing: View {
     private func centerLabel(currentTime: String?) -> some View {
         VStack(spacing: compact ? 2 : 4) {
             if let vacancy {
-                Text("可补记").foregroundStyle(Color.accentColor)
-                Text("\(vacancy.start.formatted(.dateTime.hour().minute()))–\(vacancy.end.formatted(.dateTime.hour().minute()))")
+                Text(tr("可补记", "Available")).foregroundStyle(Color.accentColor)
+                Text("\(vacancy.start.formatted(.dateTime.locale(AppLanguage.locale).hour().minute()))–\(vacancy.end.formatted(.dateTime.locale(AppLanguage.locale).hour().minute()))")
             } else {
-                Text(ring == 0 ? "04:00–16:00" : "16:00–次日04:00").fontWeight(.medium)
+                Text(ring == 0 ? "04:00 – 16:00" : "16:00 – 04:00⁺¹").fontWeight(.medium)
                     .lineLimit(1).minimumScaleFactor(0.75)
                 if selection == nil {
-                    Text(TimeInput.format(halfDayTotal))
-                        .font(.system(size: compact ? 11 : 16, weight: .semibold)).foregroundStyle(.primary)
-                        .accessibilityLabel("累计学习 \(TimeInput.spokenDuration(halfDayTotal))")
+                    Text(StudyStyle.duration(halfDayTotal))
+                        .font(.system(size: compact ? 15 : 23, weight: .semibold, design: .rounded)).foregroundStyle(.primary)
+                        .minimumScaleFactor(0.6).lineLimit(1)
+                        .accessibilityLabel(tr("累计学习 \(TimeInput.spokenDuration(halfDayTotal))", "Total \(TimeInput.spokenDuration(halfDayTotal))"))
                 }
             }
             if let currentTime, vacancy == nil {
-                Text(compact ? currentTime : "当前 \(currentTime)")
+                Text(compact ? currentTime : tr("当前 \(currentTime)", "Now \(currentTime)"))
                     .font(.system(size: compact ? 9 : 11, weight: .medium))
                     .foregroundStyle(Color.accentColor)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("当前时间")
+                    .accessibilityLabel(tr("当前时间", "Current time"))
                     .accessibilityValue(currentTime)
             }
-        }.font(.system(size: compact ? 9 : 12)).monospacedDigit().foregroundStyle(.secondary)
+        }.padding(.horizontal, selection != nil ? 30 : compact ? 20 : 36).font(.system(size: compact ? 10 : 12)).monospacedDigit().foregroundStyle(.secondary)
             .accessibilityElement(children: .contain)
             .allowsHitTesting(false)
     }
@@ -412,9 +435,9 @@ private struct StudyRing: View {
                 .gesture(dragGesture(target: target, size: size))
                 .focusable()
                 .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { adjustByKey($0, target: target) }
-                .help(isStart ? "开始时间" : "结束时间")
-                .accessibilityLabel(isStart ? "开始时间" : "结束时间")
-                .accessibilityValue(date.formatted())
+                .help(isStart ? tr("开始时间", "Start time") : tr("结束时间", "End time"))
+                .accessibilityLabel(isStart ? tr("开始时间", "Start time") : tr("结束时间", "End time"))
+                .accessibilityValue(date.formatted(Date.FormatStyle(date: .numeric, time: .standard, locale: AppLanguage.locale)))
                 .accessibilityAdjustableAction { direction in
                     guard let selection else { return }
                     let delta: Double = direction == .increment ? 60 : -60
@@ -482,14 +505,14 @@ struct IntervalEditor: View {
     }
     private var validationError: String? {
         if let durationInput, (try? TimeInput.parse(durationInput)) == nil {
-            return "请输入大于零的分钟数，或用 时:分:秒 输入时长。"
+            return tr("请输入大于零的分钟数，或用 时:分:秒 输入时长。", "Enter a positive number of minutes or use h:mm:ss.")
         }
         do { try HistoryStore.validate(interval, against: model.liveRecords, now: model.now); return nil }
         catch StudyError.overlapping {
             if let conflict = model.liveRecords.first(where: {
                 $0.id != interval.id && $0.start < interval.end && interval.start < $0.end
             }) {
-                return "与 \(conflict.start.formatted(.dateTime.month().day().hour().minute().second())) – \(conflict.end.formatted(.dateTime.hour().minute().second())) 的记录重叠"
+                return tr("与 \(conflict.start.formatted(.dateTime.locale(AppLanguage.locale).month().day().hour().minute().second())) – \(conflict.end.formatted(.dateTime.locale(AppLanguage.locale).hour().minute().second())) 的记录重叠", "Overlaps \(conflict.start.formatted(.dateTime.locale(AppLanguage.locale).month().day().hour().minute().second())) – \(conflict.end.formatted(.dateTime.locale(AppLanguage.locale).hour().minute().second()))")
             }
             return StudyError.overlapping.localizedDescription
         }
@@ -524,21 +547,21 @@ struct IntervalEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
-                Text(pending != nil ? "校对学习记录" : model.records.contains(where: { $0.id == interval.id }) ? "修改学习记录" : "补记学习记录")
+                Text(pending != nil ? tr("校对学习记录", "Review Session") : model.records.contains(where: { $0.id == interval.id }) ? tr("修改学习记录", "Edit Session") : tr("补记学习记录", "Add Session"))
                     .font(.title2.weight(.semibold))
                 Spacer()
                 HStack(spacing: 8) {
-                    Text("时长").font(.callout).foregroundStyle(.secondary)
+                    Text(tr("时长", "Duration")).font(.callout).foregroundStyle(.secondary)
                     if pending == nil {
-                        TextField("时长", text: duration)
+                        TextField(tr("时长", "Duration"), text: duration)
                             .monospacedDigit().multilineTextAlignment(.center).frame(width: 96)
                             .focused($editingDuration)
                             .onSubmit { if validationError == nil { editingDuration = false } }
-                            .help("输入分钟数，或输入 分:秒、时:分:秒。结束时间会自动计算。")
-                            .accessibilityLabel("时长，分钟数或时分秒")
+                            .help(tr("输入分钟数，或输入 分:秒、时:分:秒。结束时间会自动计算。", "Enter minutes, mm:ss or h:mm:ss. The end time adjusts automatically."))
+                            .accessibilityLabel(tr("时长，分钟数或时分秒", "Duration in minutes or h:mm:ss"))
                     } else {
                         Label(TimeInput.format(interval.duration), systemImage: "lock")
-                            .monospacedDigit().help("校对时保留原始时长")
+                            .monospacedDigit().help(tr("校对时保留原始时长", "Duration stays fixed during review"))
                     }
                 }
             }
@@ -559,23 +582,23 @@ struct IntervalEditor: View {
                 if focus < day || focus >= calendar.nextDay(day) { day = calendar.dayStart(for: focus) }
             })
             HStack(spacing: 12) {
-                timeCard("开始", start: true)
+                timeCard(tr("开始", "Start"), start: true)
                 Image(systemName: "arrow.right").foregroundStyle(.tertiary)
-                timeCard("结束", start: false).disabled(pending != nil)
+                timeCard(tr("结束", "End"), start: false).disabled(pending != nil)
             }
             HStack {
                 if let message = validationError ?? error {
                     Text(message).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                 } else if editingDuration {
-                    Text("输入分钟数、分:秒或时:分:秒，结束时间随时长变化。").font(.caption).foregroundStyle(.secondary)
+                    Text(tr("输入分钟数、分:秒或时:分:秒，结束时间随时长变化。", "Enter minutes, mm:ss or h:mm:ss to adjust the end time.")).font(.caption).foregroundStyle(.secondary)
                 } else if pending != nil {
-                    Text("调整开始时间或拖动整段，时长保持不变。").font(.caption).foregroundStyle(.secondary)
+                    Text(tr("调整开始时间或拖动整段，时长保持不变。", "Change the start or drag the entire session. Duration stays fixed.")).font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Text("可直接输入起止时间，或输入时长自动计算结束时间。").font(.caption).foregroundStyle(.secondary)
+                    Text(tr("可直接输入起止时间，或输入时长自动计算结束时间。", "Enter start and end times, or set a duration to calculate the end.")).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("取消", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.isMutating)
-                Button("保存") {
+                Button(tr("取消", "Cancel"), role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.isMutating)
+                Button(tr("保存", "Save")) {
                     Task {
                         do {
                             if let pending { try await model.archive(pending, as: interval) }
@@ -623,7 +646,7 @@ private struct IntervalDateField: NSViewRepresentable {
         field.datePickerStyle = .textFieldAndStepper
         field.datePickerElements = [.yearMonthDay, .hourMinuteSecond]
         field.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        field.setAccessibilityLabel(title + "日期和时间")
+        field.setAccessibilityLabel(title + tr("日期和时间", " date and time"))
         field.target = context.coordinator
         field.action = #selector(Coordinator.changed(_:))
         field.isContinuous = true
@@ -632,6 +655,8 @@ private struct IntervalDateField: NSViewRepresentable {
     func updateNSView(_ field: NSDatePicker, context: Context) {
         context.coordinator.value = $date
         if field.dateValue != date { field.dateValue = date }
+        field.locale = AppLanguage.locale
+        field.setAccessibilityLabel(title + tr("日期和时间", " date and time"))
         field.isEnabled = isEnabled
     }
 }

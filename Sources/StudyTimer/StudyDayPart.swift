@@ -12,13 +12,13 @@ enum StudyDayPart: Int, CaseIterable {
 
     var name: String {
         switch self {
-        case .earlyMorning: "清晨"
-        case .morning: "上午"
-        case .midday: "中午"
-        case .afternoon: "下午"
-        case .dinner: "晚饭"
-        case .evening: "晚上"
-        case .lateNight: "深夜"
+        case .earlyMorning: tr("清晨", "Early morning")
+        case .morning: tr("上午", "Morning")
+        case .midday: tr("中午", "Midday")
+        case .afternoon: tr("下午", "Afternoon")
+        case .dinner: tr("傍晚", "Dusk")
+        case .evening: tr("晚上", "Evening")
+        case .lateNight: tr("深夜", "Late night")
         }
     }
 

@@ -10,6 +10,16 @@ names = "user_time system_time pkg_idle_wkups interrupt_wkups pageins wired_size
 class Usage(ctypes.Structure):
     _fields_ = [("uuid", ctypes.c_ubyte * 16)] + [(name, ctypes.c_uint64) for name in names]
 
+# proc_pid_rusage reports user and system CPU time in Mach absolute ticks.
+# One tick isn't necessarily a nanosecond on Apple Silicon.
+class Timebase(ctypes.Structure):
+    _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
+
+timebase = Timebase()
+if ctypes.CDLL(None).mach_timebase_info(ctypes.byref(timebase)) != 0 or not timebase.denom:
+    raise RuntimeError("无法读取 Mach 时钟频率")
+seconds_per_tick = timebase.numer / timebase.denom / 1e9
+
 lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
 lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
 pid = int(sys.argv[1])
@@ -34,4 +44,4 @@ print(json.dumps({"pid": pid, "sample_seconds": round(elapsed, 3),
     "physical_footprint_mib": round(last.phys_footprint / 1048576, 2),
     "peak_sampled_footprint_mib": round(peak / 1048576, 2),
     "resident_mib": round(last.resident_size / 1048576, 2),
-    "average_cpu_percent": round(((last.user_time + last.system_time) - (first.user_time + first.system_time)) / 1e9 / elapsed * 100, 3)}, ensure_ascii=False, indent=2))
+    "average_cpu_percent": round(((last.user_time + last.system_time) - (first.user_time + first.system_time)) * seconds_per_tick / elapsed * 100, 3)}, ensure_ascii=False, indent=2))

@@ -41,27 +41,29 @@ private extension Int {
 struct DailyGoalEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: DailyGoalDraft
-    let onSave: (Int) -> Void
+    @State private var enabled: Bool
+    let onSave: (Int, Bool) -> Void
 
-    init(minutes: Int, onSave: @escaping (Int) -> Void) {
+    init(minutes: Int, enabled: Bool, onSave: @escaping (Int, Bool) -> Void) {
+        _enabled = State(initialValue: enabled)
         _draft = State(initialValue: DailyGoalDraft(minutes: minutes))
         self.onSave = onSave
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("每日学习目标").font(.headline)
-            amountRow("小时", value: $draft.hours, range: 0...24)
-            amountRow("分钟", value: $draft.minutes, range: draft.minuteRange)
+            Toggle(tr("每日学习目标", "Daily Goal"), isOn: $enabled).toggleStyle(.switch).font(.headline)
+            amountRow(tr("小时", "Hours"), value: $draft.hours, range: 0...24)
+            amountRow(tr("分钟", "Minutes"), value: $draft.minutes, range: draft.minuteRange)
             HStack {
                 Spacer()
-                Button("取消", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("保存") {
-                    onSave(draft.totalMinutes)
+                Button(tr("取消", "Cancel"), role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(tr("保存", "Save")) {
+                    onSave(draft.totalMinutes, enabled)
                     dismiss()
                 }.keyboardShortcut(.defaultAction)
             }
-        }.padding(16).frame(width: 280)
+        }.padding(16).frame(width: 315)
     }
 
     private func amountRow(_ title: String, value: Binding<Int>, range: ClosedRange<Int>) -> some View {
@@ -69,8 +71,8 @@ struct DailyGoalEditor: View {
         let sliderValue = Binding(get: { Double(value.wrappedValue) }, set: { value.wrappedValue = Int($0.rounded()) })
         let sliderRange = Double(range.lowerBound)...Double(fixed ? range.upperBound + 1 : range.upperBound)
         return HStack(spacing: 10) {
-            Text(title).frame(width: 30, alignment: .leading)
-            Slider(value: sliderValue, in: sliderRange, step: 1) { Text(title) }
+            Text(title).frame(width: 54, alignment: .leading)
+            Slider(value: sliderValue, in: sliderRange) { Text(title) }
                 .labelsHidden()
                 .accessibilityValue(String(value.wrappedValue))
             Text(value.wrappedValue.formatted(.number.precision(.integerLength(2))))
@@ -78,6 +80,6 @@ struct DailyGoalEditor: View {
             Stepper(title, value: value, in: range)
                 .labelsHidden()
                 .accessibilityValue(String(value.wrappedValue))
-        }.disabled(fixed)
+        }.disabled(fixed || !enabled)
     }
 }
