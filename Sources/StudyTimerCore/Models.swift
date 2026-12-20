@@ -84,12 +84,13 @@ public enum TimerTheme: String, Codable, CaseIterable, Sendable {
     }
 }
 
-public enum StatisticsLayout: String, Codable, Sendable { case timeline, trend }
+public enum StatisticsLayout: String, Codable, Sendable { case timeline, trend, review }
 
 public struct Preferences: Codable, Equatable, Sendable {
     public static let dailyGoalMinutesRange = 1...1440
     private static let defaultDailyGoalMinutes = 8 * 60
 
+    public var options = StudyOptions()
     public var language: AppLanguage = .system
     public var shortcut: ShortcutChoice = .standard
     public var presets = [15, 25, 45]
@@ -127,12 +128,14 @@ public struct Preferences: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case language, shortcut, presets, pauseOffline, pauseOnSleep, cleanShortSessions, goalEnabled
+        case options, language, shortcut, presets, pauseOffline, pauseOnSleep, cleanShortSessions, goalEnabled
         case lightInterface, theme, glassOpacity, alwaysOnTop, menuBarTimer, sound, notifications, statisticsLayout, showTodayTotalOnFloatingWindow
         case windowX, windowY, windowWidth, windowHeight, automaticBackups, dailyGoalMinutes, showFloatingGoalProgress
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        options = try c.decodeIfPresent(StudyOptions.self, forKey: .options) ?? StudyOptions()
+        guard options.valid else { throw StudyError.invalidBackup }
         language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system
         shortcut = try c.decodeIfPresent(ShortcutChoice.self, forKey: .shortcut) ?? .standard
         if let values = try c.decodeIfPresent([Int].self, forKey: .presets),

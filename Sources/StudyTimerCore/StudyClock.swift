@@ -60,7 +60,7 @@ public struct StudyClock: Sendable {
     public enum DragTarget: Sendable, Equatable { case start, end, move }
 
     public static func adjusted(_ original: StudyInterval, target: DragTarget,
-                                seconds: Double, fine: Bool) -> StudyInterval {
+                                seconds: Double, fine: Bool, latest: Date = .distantFuture) -> StudyInterval {
         var value = original
         guard abs(seconds) > 0.0001 else { return value }
         let step: Double = fine ? 1 : 60
@@ -75,6 +75,14 @@ public struct StudyClock: Sendable {
             let delta = (seconds / step).rounded() * step
             value.start = original.start.addingTimeInterval(delta)
             value.end = original.end.addingTimeInterval(delta)
+        }
+        if value.end > latest {
+            // Translating the whole arc must keep its length, including locked recovery drafts.
+            if target == .move { value.start = latest.addingTimeInterval(-original.duration) }
+            value.end = latest
+            if target != .move {
+                value.start = min(value.start, latest.addingTimeInterval(-min(1, original.duration)))
+            }
         }
         return value
     }

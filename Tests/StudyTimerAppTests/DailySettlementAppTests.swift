@@ -472,6 +472,55 @@ private final class ModelClock: TimeSource {
         #expect(await model.quit())
     }
 
+    @Test func updateKeepsOneActiveRecordAndMatchingDisplay() async throws {
+        let dir = folder(); defer { cleanup(dir) }
+        let time = ModelClock("2026-11-10T11:40:00+08:00")
+        var id: UUID!
+        do {
+            let m = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
+            m.preferences.automaticBackups = false
+            try m.start(text: "0")
+            id = m.activeID
+            time.advance(900)
+            m.checkpoint()
+            #expect(await m.quit())
+        }
+        time.advance(2)
+        let m = try AppModel(directoryOverride: dir, time: time, calendar: calendar)
+        #expect(m.records.count == 1)
+        m.resumeAfterUpdate(continuing: id)
+        #expect(m.isRunning && m.activeID == id && m.engine.elapsed == 902)
+        #expect(m.records.isEmpty && m.todayTotal == 902 && m.snapshot().intervals.count == 1)
+        time.advance(70)
+        m.checkpoint()
+        #expect(try m.store.intervals().count == 1)
+        #expect(m.todayTotal == 972)
+        m.toggle()
+        #expect(m.records.count == 1 && m.records.first?.id == id && m.records.first?.duration == 972)
+        #expect(await m.quit())
+    }
+
+    @Test func updateHonorsExistingPausesAndCountdownEnd() throws {
+        let time = ModelClock("2026-11-10T13:00:00+08:00")
+        let engine = TimerEngine(time: time, calendar: calendar)
+        engine.start(target: 300)
+        time.advance(80)
+        let manual = try #require(engine.pause(reason: .manual).interval)
+        #expect(engine.continueAfterUpdate(manual) == nil)
+        engine.resume()
+        time.advance(218)
+        let last = try #require(engine.pause().interval)
+        time.advance(4)
+        let finish = try #require(engine.continueAfterUpdate(last))
+        #expect(finish.state.status == .completed && finish.state.elapsed == 300)
+        #expect(finish.interval?.id == last.id && finish.interval?.duration == 220)
+        engine.start(target: nil)
+        time.advance(60)
+        let stale = try #require(engine.pause().interval)
+        time.advance(31)
+        #expect(engine.continueAfterUpdate(stale) == nil)
+    }
+
     @Test func updateResumeCannotRestartYesterdayAtBoundary() async throws {
         let dir = folder(); defer { cleanup(dir) }
         let time = ModelClock()

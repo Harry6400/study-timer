@@ -48,6 +48,8 @@ private final class InstanceLock {
     @Published private(set) var isMutating = false
     @Published private(set) var settlementPending = false
     @Published private(set) var clockRecoveryPending = false
+    var previewDay: Date?
+    @Published var correctionDraft: StudyInterval?
     var showFloatingControls: (() -> Void)?
     var mainWindowVisible = false {
         didSet { statisticsVisible = mainWindowVisible && page == .statistics }
@@ -133,10 +135,20 @@ private final class InstanceLock {
         }
         let saved = defaults.data(forKey: "preferences")
         let isNew = saved == nil && !FileManager.default.fileExists(atPath: directory.appendingPathComponent("history.sqlite3").path)
-        let initial = saved.flatMap { try? JSONDecoder().decode(Preferences.self, from: $0) }
+        let demo = fallback != nil && Bundle.main.object(forInfoDictionaryKey: "StudyTimerDemo") as? Bool == true
+        var initial = saved.flatMap { try? JSONDecoder().decode(Preferences.self, from: $0) }
             ?? (isNew ? .firstLaunch : Preferences())
+        if demo && saved == nil {
+            initial.language = .chinese
+            initial.dailyGoalMinutes = 300
+            initial.pauseOffline = false
+            initial.showTodayTotalOnFloatingWindow = true
+            initial.windowX = 36; initial.windowY = 126
+            initial.setGoal(.week, minutes: 2100, on: time.date, calendar: currentCalendar)
+            initial.setGoal(.month, minutes: 9300, on: time.date, calendar: currentCalendar)
+        }
         preferences = initial
-        if isNew { defaults.set(try JSONEncoder().encode(initial), forKey: "preferences") }
+        if isNew || (demo && saved == nil) { defaults.set(try JSONEncoder().encode(initial), forKey: "preferences") }
         if directoryOverride == nil {
             initial.language.activate()
             if !isNew && defaults.object(forKey: "learnedControls") == nil { defaults.set(true, forKey: "learnedControls") }
@@ -270,13 +282,20 @@ private final class InstanceLock {
         networkAvailable = available
         if lostConnection && preferences.pauseOffline { pauseForInterruption(.offline) }
     }
-    func resumeAfterUpdate() {
+    func resumeAfterUpdate(continuing id: UUID? = nil) {
         reconcileDay()
-        guard !engine.settledOnLoad, !timerWriteBlocked, engine.state.pauseReason != .clockRollback,
-              engine.state.pauseReason != .daySettlement,
-              engine.state.status == .paused else { return }
+        guard !engine.settledOnLoad, !timerWriteBlocked, engine.state.pauseReason == nil,
+              engine.state.pausedAt == nil, engine.state.status == .paused else { return }
         pauseTimer.clear()
-        let update = engine.resume(allowNewDay: false)
+        let update: TimerUpdate
+        if let id, let row = records.last, row.id == id, let continued = engine.continueAfterUpdate(row) {
+            // Active time is counted via liveInterval, not via the saved checkpoint as well.
+            index.replace(id: id, with: nil)
+            records = index.records
+            update = continued
+        } else {
+            update = engine.resume(allowNewDay: false)
+        }
         persist(update)
         if !update.isDaySettlement { scheduleReminder() }
         reconcileDay(); transition(); queueDailyBackup()
@@ -503,25 +522,56 @@ private final class InstanceLock {
         history.discardChanges(for: ids)
         canUndo = history.undo != nil; canRedo = history.redo != nil
     }
-    func undoRecord() async throws { if let change = history.undo { try await perform(change.reversed, mode: -1) } }
-    func redoRecord() async throws { if let change = history.redo { try await perform(change, mode: 1) } }
+    func undoRecord() async throws { if let change = history.undoBatch { try await perform(change.reversed().map(\.reversed), mode: -1) } }
+    func redoRecord() async throws { if let change = history.redoBatch { try await perform(change, mode: 1) } }
     private func perform(_ change: RecordChange, mode: Int) async throws {
+        try await perform([change], mode: mode)
+    }
+
+    func split(_ entry: StudyInterval, at time: Date) async throws {
+        guard time > entry.start, time < entry.end else { throw StudyError.invalidInterval }
+        var left = entry
+        left.end = time
+        let right = StudyInterval(start: time, end: entry.end, source: entry.source)
+        try await perform([RecordChange(before: entry, after: left), RecordChange(before: nil, after: right)], mode: 0)
+    }
+
+    func merge(_ first: StudyInterval, with second: StudyInterval) async throws {
+        guard first.id != second.id, first.end <= second.start else { throw StudyError.invalidInterval }
+        var merged = first
+        merged.end = second.end
+        try await perform([RecordChange(before: second, after: nil), RecordChange(before: first, after: merged)], mode: 0)
+    }
+
+    private func validateBatch(_ changes: [RecordChange]) throws {
+        var rows = liveRecords
+        for change in changes {
+            rows.removeAll { $0.id == change.id }
+            if let after = change.after {
+                try HistoryStore.validate(after, against: rows, now: now)
+                rows.append(after)
+            }
+        }
+    }
+
+    private func perform(_ changes: [RecordChange], mode: Int) async throws {
         reconcileDay()
         guard !timerWriteBlocked else { throw StudyError.storage(statusText) }
         guard !isMutating else { throw StudyError.storage(tr("正在处理上一项操作", "Another operation is in progress")) }
-        guard change.before != change.after else { return }
-        guard change.id != activeID else { throw StudyError.storage(tr("请先暂停，再修改当前时段", "Pause before editing this session")) }
+        guard changes.contains(where: { $0.before != $0.after }) else { return }
+        guard changes.allSatisfy({ $0.id != activeID }) else { throw StudyError.storage(tr("请先暂停，再修改当前时段", "Pause before editing this session")) }
         isMutating = true; defer { isMutating = false }
-        if let after = change.after { try HistoryStore.validate(after, against: liveRecords, now: now) }
+        try validateBatch(changes)
         guard pendingWrites.isEmpty else { throw StudyError.storage(tr("计时检查点尚未保存，请稍后重试", "Waiting for a checkpoint. Try again shortly")) }
         if preferences.automaticBackups { try await beforeChangeBackup() }
         reconcileDay()
         guard !timerWriteBlocked && pendingWrites.isEmpty else { throw StudyError.storage(tr("计时记录尚未保存，请稍后重试", "Waiting for a session to save. Try again shortly")) }
-        if let after = change.after { try HistoryStore.validate(after, against: liveRecords, now: now) }
-        try store.apply(change, now: now)
-        index.replace(id: change.id, with: change.after); records = index.records
-        if change.pendingBefore != nil || change.pendingAfter != nil { pendingIntervals = try store.pendingIntervals() }
-        if mode == -1 { history.didUndo() } else if mode == 1 { history.didRedo() } else { history.record(change) }
+        try validateBatch(changes)
+        try store.apply(changes, now: now)
+        for change in changes { index.replace(id: change.id, with: change.after) }
+        records = index.records
+        if changes.contains(where: { $0.pendingBefore != nil || $0.pendingAfter != nil }) { pendingIntervals = try store.pendingIntervals() }
+        if mode == -1 { history.didUndo() } else if mode == 1 { history.didRedo() } else { history.record(changes) }
         canUndo = history.undo != nil; canRedo = history.redo != nil
         publishReadings(); onUpdate?(); queueDailyBackup()
     }

@@ -86,7 +86,7 @@ enum TimerHit: Equatable {
     private var readout = "00:00:00"
     var openControls: (() -> Void)?
     var toggleTimer: (() -> Bool)?
-    var frameChanged: (() -> Void)?
+    var frameChanged: ((Bool) -> Void)?
     var frameChanging: (() -> Void)?
     var clampFrame: ((NSRect) -> NSRect)?
     private var initialFrame = NSRect.zero
@@ -153,7 +153,7 @@ enum TimerHit: Equatable {
             if changedLength { needsLayout = true }
         }
         let (symbol, action) = switch status {
-        case .running: ("pause.fill", isCountdown ? tr("暂停计时", "Pause") : tr("保存本段并暂停", "Save session and pause"))
+        case .running: (isCountdown ? "pause.fill" : "arrow.counterclockwise", isCountdown ? tr("暂停计时", "Pause") : tr("保存本段并暂停", "Save session and pause"))
         case .paused: ("play.fill", ready ? tr("开始正计时", "Start Stopwatch") : tr("继续计时", "Resume"))
         case .completed: isBreak ? ("play.fill", tr("开始正计时", "Start Stopwatch")) : ("arrow.clockwise", tr("重新开始", "Repeat"))
         }
@@ -302,7 +302,7 @@ enum TimerHit: Equatable {
         let point = convert(event.locationInWindow, from: nil)
         updatePointer(at: point)
         if moved {
-            if isResizing || pressed == .controls { frameChanged?() }
+            if isResizing || pressed == .controls { frameChanged?(!isResizing) }
             return
         }
         guard pressed == TimerHit.target(at: point, in: bounds) else { return }
@@ -326,6 +326,8 @@ enum TimerHit: Equatable {
     let panel: TimerPanel
     let view: FloatingView
     private let model: AppModel
+    private var mouseMonitor: Any?
+    private var localMonitor: Any?
     private var controls: TimerPanel?
     private var controlsSize = NSSize.zero
     private var badges: [(panel: NSPanel, view: FloatingBadgeView)] = []
@@ -334,7 +336,7 @@ enum TimerHit: Equatable {
     var showStatistics: (() -> Void)?
     var showSettings: (() -> Void)?
 
-    init(model: AppModel) {
+    init(model: AppModel, initiallyVisible: Bool = true) {
         self.model = model
         let prefs = model.preferences, screen = NSScreen.main!
         let frame = FloatingView.clamp(NSRect(x: prefs.windowX ?? screen.frame.minX + 20,
@@ -351,7 +353,7 @@ enum TimerHit: Equatable {
         panel.title = tr("学习计时器", "StudyTimer")
         view.openControls = { [weak self] in self?.toggleControls() }
         view.toggleTimer = { [weak self] in self?.toggleTimer() ?? false }
-        view.frameChanged = { [weak self] in self?.rememberFrame() }
+        view.frameChanged = { [weak self] move in self?.finishDrag(move) }
         view.frameChanging = { [weak self] in self?.updateBadges() }
         view.clampFrame = { [weak self] frame in self?.clampedBody(frame) ?? frame }
         for _ in 0..<2 {
@@ -366,11 +368,12 @@ enum TimerHit: Equatable {
                 guard let self else { return }
                 self.panel.setFrame(self.clampedBody(frame), display: true); self.updateBadges()
             }
-            content.didMove = { [weak self] in self?.rememberFrame() }
+            content.didMove = { [weak self] in self?.finishDrag(true) }
             content.clicked = { [weak self] in self?.toggleControls() }
             badges.append((badge, content))
         }
-        panel.orderFrontRegardless(); update()
+        if initiallyVisible { panel.orderFrontRegardless() }
+        update()
         // Close explicitly on focus changes outside the timer and its badges.
         NotificationCenter.default.addObserver(self, selector: #selector(deactivated),
             name: NSApplication.didResignActiveNotification, object: NSApp)
@@ -383,7 +386,7 @@ enum TimerHit: Equatable {
         let title = tr("学习计时器", "StudyTimer")
         if panel.title != title { panel.title = title }
         view.update(text: model.engine.display, status: model.engine.state.status,
-                    isCountdown: model.engine.state.target != nil, preferences: model.preferences,
+                    isCountdown: model.engine.state.target != nil, preferences: model.floatingPreferences,
                     remaining: model.engine.state.target.map { max(0, $0 - model.engine.elapsed) },
                     ready: model.isReady, isBreak: model.engine.state.isBreak)
         let level: NSWindow.Level = model.preferences.alwaysOnTop ? .floating : .normal
@@ -394,10 +397,58 @@ enum TimerHit: Equatable {
         if let controls, let surface = controls.contentView as? FloatingSurface {
             let name = tr("计时控制", "Timer Controls")
             if controls.title != name { controls.title = name }
-            surface.apply(FloatingAppearance(model.preferences), controls: true)
+            surface.apply(FloatingAppearance(model.floatingPreferences), controls: true)
         }
         updateBadges()
+        configureFade()
     }
+
+    private func configureFade() {
+        if model.preferences.options.fade && panel.isVisible {
+            if mouseMonitor == nil {
+                mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in self?.updateFade() }
+                localMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+                    self?.updateFade()
+                    return event
+                }
+            }
+        } else {
+            if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor); self.mouseMonitor = nil }
+            if let localMonitor { NSEvent.removeMonitor(localMonitor); self.localMonitor = nil }
+        }
+        updateFade()
+    }
+
+    private func updateFade() {
+        let faded = model.preferences.options.fade && panel.isVisible && controls == nil
+            && panel.frame.insetBy(dx: -20, dy: -20).contains(NSEvent.mouseLocation)
+        let opacity: CGFloat = faded ? 0.34 : 1
+        guard panel.alphaValue != opacity else { return }
+        panel.alphaValue = opacity
+        for badge in badges { badge.panel.alphaValue = opacity }
+    }
+
+    private func finishDrag(_ moved: Bool) {
+        if moved && model.preferences.options.snap, let screen = panel.screen {
+            let group = FloatingBadgeLayout.groupBounds(body: panel.frame, count: lastBadgeLayout.count,
+                                                         alignLeading: lastBadgeLayout.alignLeading)
+            let delta = Self.snapOffset(group, in: CGRect(x: screen.frame.minX, y: screen.frame.minY,
+                width: screen.frame.width, height: screen.visibleFrame.maxY - screen.frame.minY))
+            panel.setFrame(clampedBody(panel.frame.offsetBy(dx: delta.x, dy: delta.y)), display: true)
+            updateBadges()
+        }
+        rememberFrame()
+    }
+
+    static func snapOffset(_ group: CGRect, in workspace: CGRect) -> CGPoint {
+        let bounds = workspace.insetBy(dx: 6, dy: 6)
+        func offset(_ near: CGFloat, _ far: CGFloat) -> CGFloat {
+            abs(near) <= 16 ? near : abs(far) <= 16 ? far : 0
+        }
+        return CGPoint(x: offset(bounds.minX - group.minX, bounds.maxX - group.maxX),
+                       y: offset(bounds.minY - group.minY, bounds.maxY - group.maxY))
+    }
+
     private func badgeReadings(total: TimeInterval?) -> [(String, String)] {
         var values: [(String, String)] = []
         if let elapsed = model.pauseElapsed {
@@ -439,7 +490,7 @@ enum TimerHit: Equatable {
                 if item.panel.title != title { item.panel.title = title }
                 let progress = daily && model.preferences.goalEnabled && model.preferences.showFloatingGoalProgress
                     ? total.map { $0 / (Double(model.preferences.dailyGoalMinutes) * 60) } : nil
-                item.view.update(title: readings[index].0, value: readings[index].1, preferences: model.preferences,
+                item.view.update(title: readings[index].0, value: readings[index].1, preferences: model.floatingPreferences,
                                  reason: daily ? nil : model.engine.state.pauseReason, progress: progress)
                 if item.panel.level != panel.level { item.panel.level = panel.level }
                 if needsGeometry && item.panel.frame != frames[index] { item.panel.setFrame(frames[index], display: true) }
@@ -469,6 +520,7 @@ enum TimerHit: Equatable {
         }
         else { panel.orderFrontRegardless() }
         updateBadges()
+        configureFade()
     }
     private func toggleTimer() -> Bool {
         guard model.shortcutEnabled else { return false }
@@ -487,6 +539,7 @@ enum TimerHit: Equatable {
         firstHint?.close()
         guard let closing = controls else { return }
         controls = nil
+        updateFade()
         panel.removeChildWindow(closing)
         closing.orderOut(nil)
         closing.contentView = nil
@@ -525,7 +578,7 @@ enum TimerHit: Equatable {
         card.level = .floating
         card.title = tr("计时控制", "Timer Controls")
         let surface = FloatingSurface(radius: 26)
-        surface.apply(FloatingAppearance(model.preferences), controls: true)
+        surface.apply(FloatingAppearance(model.floatingPreferences), controls: true)
         card.contentView = surface
         let content = ControlsView(model: model,
             statistics: { [weak self] in self?.closeControls(); self?.showStatistics?() },
@@ -542,6 +595,7 @@ enum TimerHit: Equatable {
         controlsSize = host.fittingSize
         host.sizingOptions = []
         controls = card
+        updateFade()
         positionControls()
         host.frame = surface.bounds
         panel.addChildWindow(card, ordered: .above)

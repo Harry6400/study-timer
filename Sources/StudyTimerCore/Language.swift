@@ -24,12 +24,13 @@ public func tr(_ chinese: @autoclosure () -> String, _ english: @autoclosure () 
 }
 
 public enum ShortcutChoice: String, CaseIterable, Codable, Sendable {
-    case standard, timer, study, disabled
+    case standard, timer, study, custom, disabled
     public var label: String {
         switch self {
         case .standard: "⌃⇧⌘P"
         case .timer: "⌥⌘T"
         case .study: "⌃⌥S"
+        case .custom: tr("自定义", "Custom")
         case .disabled: tr("停用", "Off")
         }
     }

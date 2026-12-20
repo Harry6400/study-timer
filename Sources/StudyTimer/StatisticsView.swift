@@ -39,7 +39,11 @@ struct StatisticsView: View {
     }
     private var layoutBinding: Binding<StatisticsLayout> {
         Binding(get: { model.preferences.statisticsLayout }, set: { layout in
-            if layout == .timeline { model.synchronizeTime(); showToday() }
+            model.synchronizeTime()
+            if layout == .timeline { selection.navigate(to: min(detailDate, model.studyDay)) }
+            if layout == .trend && trendPeriod == .week && !trendDays(now: model.now).contains(selection.detailDate) {
+                trendPeriod = .month
+            }
             model.preferences.statisticsLayout = layout
         })
     }
@@ -51,22 +55,38 @@ struct StatisticsView: View {
         }
         return values
     }
+    private var isReview: Bool { model.preferences.statisticsLayout == .review }
+    @State private var compactRings = false
+    @State private var descending = false
+    @State private var latestRequest = 0
+    private func target(_ day: Date) -> Int { model.preferences.goal(.day, on: day, calendar: studyCalendar) }
     private var isTimeline: Bool { model.preferences.statisticsLayout == .timeline }
 
     var body: some View {
         page(now: model.now)
         .environment(\.locale, AppLanguage.locale)
-        .onAppear { showToday() }
+        .onAppear {
+            if let date = model.previewDay {
+                selection.navigate(to: date)
+                model.previewDay = nil
+            } else { showToday() }
+        }
+        .onChange(of: model.correctionDraft, initial: true) { _, draft in
+            if let draft {
+                selection.navigate(to: studyCalendar.dayStart(for: draft.start))
+                editor = IntervalDraft(entry: draft)
+                model.correctionDraft = nil
+            }
+        }
         .onChange(of: model.statisticsPresentation) { _, _ in showToday() }
-        .onChange(of: model.preferences.statisticsLayout) { _, layout in
+        .onChange(of: model.preferences.statisticsLayout) { _, _ in
             ringRecord = nil
             hoveredRecord = nil
-            if layout == .trend && trendPeriod == .week { showToday() }
         }
         .onChange(of: trendPeriod) { _, period in
             hoveredRecord = nil
-            if period == .week { showToday() }
-            else { selection.navigate(to: date) }
+            if period == .week && !trendDays(now: model.now).contains(selection.detailDate) { showToday() }
+            else { selection.navigate(to: selection.detailDate) }
         }
         .onChange(of: weekWindow) { _, _ in
             hoveredRecord = nil
@@ -82,6 +102,9 @@ struct StatisticsView: View {
             hoveredRecord = nil
             ringRecord = nil
             shortIntervalConfirmation = nil
+        }
+        .onChange(of: editor != nil) { _, presented in
+            model.modalDepth = max(0, model.modalDepth + (presented ? 1 : -1))
         }
         .sheet(item: $editor) { draft in IntervalEditor(interval: draft.entry, model: model, pending: draft.pending) }
         .alert(tr("删除这段学习记录？", "Delete this session?"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
@@ -119,7 +142,9 @@ struct StatisticsView: View {
     private func page(now: Date) -> some View {
         VStack(spacing: 0) {
             HStack {
-                if isTimeline {
+                if isReview {
+                    Text(tr("学习复盘", "Study review")).font(.title3.weight(.semibold))
+                } else if isTimeline {
                     StudyDateNavigator(date: dateBinding, now: now)
                 } else if trendPeriod == .month {
                     StudyDateNavigator(date: dateBinding, showsDays: false, now: now)
@@ -128,23 +153,39 @@ struct StatisticsView: View {
                         .help(weekRangeTitle(now: now))
                 }
                 Spacer()
-                if model.canUndo || model.canRedo {
+                if !isReview && (model.canUndo || model.canRedo) {
                     Button { runHistory(undo: true) } label: { Image(systemName: "arrow.uturn.backward") }
                         .help(tr("撤销记录更改", "Undo changes")).disabled(!model.canUndo || !model.shortcutEnabled)
                     Button { runHistory(undo: false) } label: { Image(systemName: "arrow.uturn.forward") }
                         .help(tr("重做记录更改", "Redo changes")).disabled(!model.canRedo || !model.shortcutEnabled)
                 }
-                Button { addRecord() } label: { Label(tr("补记", "Add Session"), systemImage: "plus") }
-                    .buttonStyle(HoverButtonStyle.action).foregroundStyle(accent)
-                    .disabled(model.isMutating || model.timerWriteBlocked || detailDate > model.studyDay)
+                if isReview {
+                    dailyGoalButton
+                } else {
+                    Menu {
+                        Picker(tr("记录配色", "Session colors"), selection: $model.preferences.options.palette) {
+                            ForEach(RecordPalette.allCases, id: \.self) { palette in
+                                Text(palette.title).tag(palette)
+                            }
+                        }.pickerStyle(.inline)
+                    } label: { Image(systemName: "paintpalette").frame(width: 24, height: 24) }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .help(tr("记录配色", "Session colors"))
+                    Button { addRecord() } label: {
+                        Label(isTimeline ? tr("补记", "Add Session") : tr("补记 ", "Add ") + detailDate.formatted(.dateTime.locale(AppLanguage.locale).month().day()), systemImage: "plus")
+                    }.buttonStyle(HoverButtonStyle.action).foregroundStyle(accent)
+                        .disabled(model.isMutating || model.timerWriteBlocked || detailDate > model.studyDay)
+                }
             }.overlay {
                 HoverSegments(title: tr("展示方式", "View"), selection: layoutBinding,
-                              items: [(.timeline, tr("时间轴", "Timeline")), (.trend, tr("趋势", "Trends"))],
+                              items: [(.timeline, tr("时间轴", "Timeline")), (.trend, tr("趋势", "Trends")), (.review, tr("复盘", "Review"))],
                               height: 28, radius: 14)
-                    .frame(width: AppLanguage.current == .english ? 164 : 126)
-            }.padding(.horizontal, 24).frame(height: 55)
+                    .frame(width: AppLanguage.current == .english ? 222 : 180)
+            }.padding(.horizontal, 24).frame(height: 46)
             Divider()
-            if isTimeline { timelineLayout(now: now) } else { trendLayout(now: now) }
+            if isReview { ReviewView(model: model, open: openDay) }
+            else if isTimeline { timelineLayout(now: now) }
+            else { trendLayout(now: now) }
             WindowFooter(model: model)
         }
         .onChange(of: model.studyDay) { old, today in
@@ -185,20 +226,23 @@ struct StatisticsView: View {
                             .foregroundStyle(.secondary)
                         liveContent(days: [date]) { _, live in
                             let seconds = model.total(on: date, live: live)
-                            let goal = Double(model.preferences.dailyGoalMinutes) * 60
+                            let goal = Double(target(date)) * 60
                             VStack(alignment: .leading, spacing: short ? 10 : 16) {
                                 Text(StudyStyle.duration(seconds)).font(.system(size: 31, weight: .bold, design: .rounded))
                                     .lineLimit(1).minimumScaleFactor(0.7).help(TimeInput.format(seconds))
-                                if model.preferences.goalEnabled {
+                                if goal > 0 {
                                     ProgressView(value: min(1, seconds / goal)).tint(accent)
                                         .accessibilityLabel(tr("每日目标进度", "Daily goal progress"))
                                 }
                                 HStack {
-                                    dailyGoalButton
-                                    Spacer()
-                                    if model.preferences.goalEnabled {
-                                        Text("\(Int(seconds / goal * 100))%").foregroundStyle(.secondary)
-                                            .monospacedDigit().help(goalStatus(seconds: seconds))
+                                    if date == model.studyDay { dailyGoalButton }
+                                    else if goal > 0 { Text(tr("目标 ", "Goal ") + StudyStyle.duration(goal)) }
+                                    else { Text(tr("当日未设目标", "No goal on this day")).foregroundStyle(.secondary) }
+                                    Spacer(minLength: 2)
+                                    if goal > 0 {
+                                        Text(seconds >= goal ? tr("已达标", "Met") : tr("还差 ", "Left ") + StudyStyle.duration(goal - seconds))
+                                            .foregroundStyle(.secondary).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+                                            .help(goalStatus(seconds: seconds, day: date))
                                     }
                                 }
                             }
@@ -208,7 +252,7 @@ struct StatisticsView: View {
                             let lookup = model.index.metrics(live: live)
                             StudyCalendarView(selection: dateBinding, compact: true, now: current, metrics: { day in
                                 let values = lookup(day)
-                                return (values.seconds, values.count, model.preferences.goalEnabled ? model.preferences.dailyGoalMinutes : 0)
+                                return (values.seconds, values.count, target(day))
                             })
                         }
                         HStack(spacing: 5) {
@@ -222,10 +266,10 @@ struct StatisticsView: View {
                     }.padding(.vertical, short ? 14 : 23).frame(width: 236)
                 }.frame(width: narrow ? 258 : 282).background(.primary.opacity(0.035))
                 Divider()
-                VStack(alignment: .leading, spacing: 18) {
-                    rings(compact: false, diameter: min(236, geo.size.height * 0.43))
+                VStack(alignment: .leading, spacing: 10) {
+                    if !compactRings { rings(compact: false, diameter: min(202, geo.size.height * 0.355)) }
                     recordTable
-                }.padding(.horizontal, narrow ? 15 : 27).padding(.vertical, short ? 14 : 21)
+                }.padding(.horizontal, narrow ? 15 : 27).padding(.vertical, short ? 10 : 13)
             }
         }
     }
@@ -259,7 +303,7 @@ struct StatisticsView: View {
                     let lookup = model.index.metrics(live: live)
                     let totals = days.map { DayTotal(date: $0, seconds: lookup($0).seconds) }
                     let total = totals.reduce(0) { $0 + $1.seconds }
-                    let summary = StudySummary(totals, today: model.studyDay, preferences: model.preferences)
+                    let summary = StudySummary(totals, today: model.studyDay, preferences: model.preferences, calendar: studyCalendar)
                     VStack(spacing: gap) {
                         HStack(spacing: 6) {
                             VStack(alignment: .leading, spacing: 4) {
@@ -280,7 +324,7 @@ struct StatisticsView: View {
                             let seconds = model.total(on: detailDate, live: live)
                             let day = detailDate.formatted(.dateTime.locale(AppLanguage.locale).month().day())
                             Text(day + "  ·  " + (detailDate > model.studyDay ? tr("未到", "Upcoming") : StudyStyle.duration(seconds)))
-                                .font(.headline).lineLimit(1).minimumScaleFactor(0.78).help(detail(seconds))
+                                .font(.headline).lineLimit(1).minimumScaleFactor(0.78).help(detail(seconds, day: detailDate))
                         }
                         rings(compact: true, diameter: ringSize)
                     }.frame(width: ringSize * 2 + 20)
@@ -310,8 +354,8 @@ struct StatisticsView: View {
             }
             Group {
                 let average = tr("日均 ", "Daily average ") + StudyStyle.duration(summary.average)
-                let goal = tr("达标 \(summary.reached) / \(summary.count) 天", "Goal met \(summary.reached)/\(summary.count)")
-                Text(model.preferences.goalEnabled ? average + "   ·   " + goal : average)
+                let goal = tr("达标 \(summary.reached) / \(summary.goalCount) 天", "Goal met \(summary.reached)/\(summary.goalCount)")
+                Text(summary.goalEnabled ? average + "   ·   " + goal : average)
                     .monospacedDigit().foregroundStyle(.secondary)
             }
         }
@@ -334,12 +378,7 @@ struct StatisticsView: View {
         .buttonStyle(HoverButtonStyle.action).foregroundStyle(accent)
         .help(tr("设置每日学习目标", "Set a daily goal"))
         .popover(isPresented: $showsDailyGoal, arrowEdge: .bottom) {
-            DailyGoalEditor(minutes: minutes, enabled: model.preferences.goalEnabled) { minutes, enabled in
-                var prefs = model.preferences
-                prefs.dailyGoalMinutes = minutes
-                prefs.goalEnabled = enabled
-                model.preferences = prefs
-            }
+            PlanEditor(model: model)
         }
     }
 
@@ -349,21 +388,32 @@ struct StatisticsView: View {
     }
 
     private func trendChart(_ data: [DayTotal], captions: [Date: TrendCaption]) -> some View {
-        let goal = model.preferences.goalEnabled ? Double(model.preferences.dailyGoalMinutes) * 60 : 0
-        let top = max(1, goal, data.map(\.seconds).max() ?? 0)
+        let goals = data.map { Double(target($0.date)) * 60 }
+        let maxValue = max(3600, goals.max() ?? 0, data.map(\.seconds).max() ?? 0)
+        let unit = max(1800, ceil(maxValue / 5400) * 1800)
+        let top = unit * 3
         let monthly = data.count > 7
         return GeometryReader { geo in
-            let height = max(1, geo.size.height - 54)
+            let height = max(1, geo.size.height - 60)
             ZStack(alignment: .bottom) {
                 ForEach(0..<4) { line in
                     Divider().offset(y: -30 - CGFloat(line) * height / 3)
+                    Text(String(format: unit.truncatingRemainder(dividingBy: 3600) == 0 ? "%.0fh" : "%.1fh", unit * Double(line) / 3600)).font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .offset(x: -30, y: -23 - CGFloat(line) * height / 3)
                 }
-                if goal > 0 {
-                    Path { path in
+                Path { path in
+                    let width = geo.size.width / Double(max(1, goals.count))
+                    for (i, goal) in goals.enumerated() where goal > 0 {
                         let y = geo.size.height - 30 - height * goal / top
-                        path.move(to: CGPoint(x: 0, y: y))
-                        path.addLine(to: CGPoint(x: geo.size.width, y: y))
-                    }.stroke(.secondary.opacity(0.65), style: StrokeStyle(lineWidth: 1, dash: [7, 4]))
+                        path.move(to: CGPoint(x: width * Double(i), y: y))
+                        path.addLine(to: CGPoint(x: width * Double(i + 1), y: y))
+                    }
+                }.stroke(.secondary.opacity(0.8), style: StrokeStyle(lineWidth: 1, dash: [5, 3]))
+                if let goal = goals.last, goal > 0 {
+                    Text(TimeInput.formatMinutes(goal)).font(.caption2).foregroundStyle(accent)
+                        .offset(y: -23 - height * goal / top)
+                        .frame(maxWidth: .infinity, alignment: .trailing).offset(x: 49)
                 }
                 HStack(alignment: .bottom, spacing: 4) {
                     ForEach(data) { day in
@@ -373,11 +423,11 @@ struct StatisticsView: View {
                     }
                 }.frame(maxHeight: .infinity)
             }
-        }.focusable()
+        }.padding(.leading, 31).padding(.trailing, goals.last == 0 ? 0 : 53).focusable()
             .onKeyPress(keys: [.leftArrow, .rightArrow]) { key in
                 guard let index = data.firstIndex(where: { $0.date == detailDate }) else { return .ignored }
                 let next = index + (key.key == .rightArrow ? 1 : -1)
-                if data.indices.contains(next) { selection.preview(data[next].date) }
+                if data.indices.contains(next), data[next].date <= model.studyDay { selection.preview(data[next].date) }
                 return .handled
             }
             .onKeyPress(.return) { openDay(detailDate); return .handled }
@@ -396,7 +446,7 @@ struct StatisticsView: View {
         let selected = day.date == detailDate
         let label = caption.label
         let title = caption.title
-        let value = future ? tr("未到", "Upcoming") : detail(day.seconds)
+        let value = future ? tr("未到", "Upcoming") : detail(day.seconds, day: day.date)
         return Button { openDay(day.date) } label: {
             VStack(spacing: 7) {
                 Spacer(minLength: 0)
@@ -417,12 +467,12 @@ struct StatisticsView: View {
             }
     }
 
-    private func detail(_ seconds: TimeInterval) -> String {
-        TimeInput.format(seconds) + (model.preferences.goalEnabled ? " · " + goalStatus(seconds: seconds) : "")
+    private func detail(_ seconds: TimeInterval, day: Date) -> String {
+        TimeInput.format(seconds) + (target(day) > 0 ? " · " + goalStatus(seconds: seconds, day: day) : "")
     }
-    private func goalStatus(seconds: TimeInterval) -> String {
-        if model.preferences.hasReachedDailyGoal(seconds: seconds) { return tr("已达标", "Goal met") }
-        let remaining = Double(model.preferences.dailyGoalMinutes) * 60 - seconds
+    private func goalStatus(seconds: TimeInterval, day: Date) -> String {
+        let remaining = Double(target(day)) * 60 - seconds
+        if remaining <= 0 { return tr("已达标", "Goal met") }
         return tr("距目标 \(TimeInput.format(remaining, roundUp: true))", "\(TimeInput.format(remaining, roundUp: true)) to go")
     }
 
@@ -438,6 +488,17 @@ struct StatisticsView: View {
                 Text(tr("学习记录", "Sessions")).fontWeight(.semibold)
                 Text(String(rows.count)).foregroundStyle(.secondary)
                 Spacer()
+                if isTimeline {
+                    Button { compactRings.toggle() } label: {
+                        Image(systemName: compactRings ? "circle.circle" : "arrow.up.left.and.arrow.down.right")
+                    }.help(compactRings ? tr("显示双环", "Show rings") : tr("展开记录", "Expand list"))
+                }
+                if rows.count > 1 {
+                    Button { descending.toggle() } label: {
+                        Image(systemName: descending ? "arrow.up" : "arrow.down")
+                    }.help(descending ? tr("恢复时间顺序", "Oldest first") : tr("最新优先", "Newest first"))
+                    Button(tr("最新", "Latest")) { latestRequest += 1 }
+                }
                 if !model.pendingIntervals.isEmpty { pendingButton }
                 if detailDate == model.studyDay {
                     let ids = model.shortIntervalIDsToday
@@ -448,10 +509,12 @@ struct StatisticsView: View {
                     }
                 }
             }
+            .buttonStyle(HoverButtonStyle(inset: 4, height: 24))
             StudyRecordList(entries: rows, date: detailDate, calendar: studyCalendar, activeID: model.activeID,
                         readout: model.statisticsReadout, editsDisabled: model.isMutating || model.timerWriteBlocked,
                         selectedID: $selectedRecord, hoveredID: $hoveredRecord, ringID: ringRecord,
-                        edit: editRecord, delete: { deleting = $0 }, compact: !isTimeline)
+                        edit: editRecord, delete: { deleting = $0 }, compact: !isTimeline, descending: descending,
+                        latestRequest: latestRequest, today: model.studyDay, model: model)
         }
     }
 

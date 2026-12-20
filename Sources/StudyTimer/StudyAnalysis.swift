@@ -3,16 +3,22 @@ import StudyTimerCore
 
 struct StudySummary {
     let goalEnabled: Bool
+    let goalCount: Int
     let count: Int
     let reached: Int
     let total: TimeInterval
     var average: TimeInterval { count == 0 ? 0 : total / Double(count) }
 
-    init(_ days: [DayTotal], today: Date, preferences: Preferences) {
+    init(_ days: [DayTotal], today: Date, preferences: Preferences, calendar: StudyCalendar = StudyCalendar()) {
         let elapsed = days.filter { $0.date <= today }
-        goalEnabled = preferences.goalEnabled
+        let targets = elapsed.compactMap { day -> Bool? in
+            let minutes = preferences.goal(.day, on: day.date, calendar: calendar)
+            return minutes > 0 ? day.seconds >= Double(minutes * 60) : nil
+        }
+        goalEnabled = !targets.isEmpty
+        goalCount = targets.count
         count = elapsed.count
-        reached = elapsed.filter { preferences.hasReachedDailyGoal(seconds: $0.seconds) }.count
+        reached = targets.filter { $0 }.count
         total = elapsed.reduce(0) { $0 + $1.seconds }
     }
 }
@@ -37,7 +43,7 @@ struct StudyAnalysis {
         let elapsed = days.filter { $0 <= today }
         start = elapsed.first ?? today
         end = elapsed.last ?? today
-        summary = StudySummary(index.totals(on: elapsed, live: live), today: today, preferences: preferences)
+        summary = StudySummary(index.totals(on: elapsed, live: live), today: today, preferences: preferences, calendar: study)
 
         // An unfinished week/month compares through the same local time, including 00:00–04:00.
         let previousStart = cal.date(byAdding: monthly ? .month : .day, value: monthly ? -1 : -7, to: start)!
@@ -99,7 +105,7 @@ struct StudyAnalysisView: View {
             }
             HStack(spacing: 20) {
                 metric(tr("日均学习", "Daily average"), TimeInput.format(data.summary.average))
-                if data.summary.goalEnabled { metric(tr("达标天数", "Goal met"), "\(data.summary.reached) / \(data.summary.count)") }
+                if data.summary.goalEnabled { metric(tr("达标天数", "Goal met"), "\(data.summary.reached) / \(data.summary.goalCount)") }
                 metric(tr("最长连续学习", "Longest session"), TimeInput.format(data.longest))
             }
             HStack {

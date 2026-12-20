@@ -22,6 +22,23 @@ struct StudyRecordList: View {
     let edit: (StudyInterval) -> Void
     let delete: (StudyInterval) -> Void
     var compact = false
+    var descending: Bool
+    let latestRequest: Int
+    let today: Date
+    let model: AppModel
+    @State private var tool: RecordTool?
+    @Environment(\.recordPalette) private var palette
+    @Environment(\.colorScheme) private var scheme
+    private var ordered: [(offset: Int, element: StudyInterval)] {
+        let rows = Array(entries.enumerated())
+        return descending ? rows.reversed() : rows
+    }
+
+    private func scroll(_ reader: ScrollViewProxy, latest: Bool) {
+        if let id = latest ? entries.last?.id : ordered.first?.element.id {
+            reader.scrollTo(id, anchor: latest && !descending ? .bottom : .top)
+        }
+    }
     @State private var liveScale: TimeInterval = 0
     @State private var pointer: CGPoint?
     @State private var rowFrames: [UUID: CGRect] = [:]
@@ -41,7 +58,7 @@ struct StudyRecordList: View {
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(spacing: 1) {
-                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                        ForEach(ordered, id: \.element.id) { index, entry in
                             if entry.id == activeID {
                                 ReadoutContent(readout: readout) { _, live in
                                     let current = live.flatMap { calendar.intervals(on: date, from: [$0]).first } ?? entry
@@ -68,7 +85,19 @@ struct StudyRecordList: View {
                     rowFrames = frames
                     updateHover()
                 }
-                .onChange(of: date) { _, _ in clearHover() }
+                .onChange(of: date, initial: true) { _, day in
+                    clearHover()
+                    scroll(reader, latest: day == today)
+                }
+                .onChange(of: descending) { _, _ in scroll(reader, latest: false) }
+                .onChange(of: latestRequest) { _, _ in scroll(reader, latest: true) }
+                .onChange(of: tool != nil) { _, presented in
+                    model.modalDepth = max(0, model.modalDepth + (presented ? 1 : -1))
+                }
+                .sheet(item: $tool) { value in RecordToolSheet(model: model, tool: value) }
+                .onChange(of: selectedID) { _, id in
+                    if let id { reader.scrollTo(id) }
+                }
                 .onChange(of: ringID) { _, id in
                     if let id { reader.scrollTo(id) }
                 }
@@ -102,7 +131,10 @@ struct StudyRecordList: View {
         let duration = short ? (seconds < 1 ? tr("不足 1 秒", "<1s") : tr("\(Int(seconds)) 秒", "\(Int(seconds))s"))
             : isLive && seconds < 60 ? TimeInput.format(seconds) : TimeInput.formatMinutes(seconds)
         let dayParts = parts.names(overlapping: entry).joined(separator: " · ")
-        let tint = StudyStyle.tone(index)
+        let hour = 4 + clock.offset(for: entry.start) / 3600
+        let endHour = 4 + clock.offset(for: entry.end) / 3600
+        let tint = palette.color(index, hour: hour, scheme: scheme)
+        let colors = (0...6).map { palette.color(index, hour: hour + (endHour - hour) * Double($0) / 6, scheme: scheme) }
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
                 Button {
@@ -118,7 +150,7 @@ struct StudyRecordList: View {
                             ZStack(alignment: .leading) {
                                 Capsule().fill(.primary.opacity(0.09))
                                 if entry.duration > 0 {
-                                    Capsule().fill(tint)
+                                    Capsule().fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
                                         .frame(width: min(width, max(3, width * entry.duration / scale)))
                                 }
                             }
@@ -129,7 +161,7 @@ struct StudyRecordList: View {
                         Text(dayParts).foregroundStyle(.secondary).lineLimit(2).minimumScaleFactor(0.8)
                             .frame(width: 76).help(dayParts)
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                        .frame(minHeight: compact ? 30 : 34)
+                        .frame(minHeight: compact ? 29 : 31)
                         .contentShape(Rectangle())
                 }.buttonStyle(HoverButtonStyle())
                     .accessibilityLabel([range, duration, dayParts].joined(separator: tr("，", ", ")))
@@ -145,11 +177,16 @@ struct StudyRecordList: View {
                 }
             }.buttonStyle(HoverButtonStyle())
             if selected {
+                if !isLive {
+                    HStack(spacing: 12) { tools(entry, index) }
+                        .padding(.leading, 16).buttonStyle(HoverButtonStyle.action)
+                }
                 Text("\(clockText(entry.start, seconds: true)) – \(clockText(entry.end, seconds: true)) · \(exactDuration(entry.duration))")
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit().textSelection(.enabled)
                     .padding(.leading, 16).padding(.bottom, 6)
             }
-        }.font(.system(size: 13)).padding(.horizontal, 8)
+        }.contextMenu { if !isLive { tools(entry, index) } }
+            .font(.system(size: 13)).padding(.horizontal, 8)
             .background(highlighted ? tint.opacity(0.20) : selected ? Color.accentColor.opacity(0.13) : .clear,
                         in: RoundedRectangle(cornerRadius: 7))
             .background {
@@ -159,6 +196,18 @@ struct StudyRecordList: View {
                 }.allowsHitTesting(false)
             }
 
+    }
+
+    @ViewBuilder private func tools(_ entry: StudyInterval, _ index: Int) -> some View {
+        if let original = model.index.record(id: entry.id) {
+            Button(tr("拆分…", "Split…")) { tool = RecordTool(first: original, next: nil) }
+                .disabled(editsDisabled || original.duration < 2)
+            if index + 1 < entries.count, let next = model.index.record(id: entries[index + 1].id), next.id != activeID {
+                Button(tr("与下一段合并…", "Merge with next…")) {
+                    tool = RecordTool(first: original, next: next)
+                }.disabled(editsDisabled)
+            }
+        }
     }
 
     private func clockText(_ time: Date, seconds: Bool = false) -> String {

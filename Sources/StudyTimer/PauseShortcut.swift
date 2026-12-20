@@ -9,13 +9,16 @@ import StudyTimerCore
 
     var isRegistered: Bool { hotKey != nil }
 
-    func register(_ shortcut: ShortcutChoice, action: @escaping () -> Void) {
+    func register(_ shortcut: ShortcutChoice, combo: KeyCombo? = nil, action: @escaping () -> Void) {
         unregister()
         let key: (Int, Int)
         switch shortcut {
         case .standard: key = (kVK_ANSI_P, controlKey | shiftKey | cmdKey)
         case .timer: key = (kVK_ANSI_T, optionKey | cmdKey)
         case .study: key = (kVK_ANSI_S, controlKey | optionKey)
+        case .custom:
+            guard let combo, KeyCapture.allowed(combo) else { return }
+            key = (combo.code, combo.modifiers)
         case .disabled: return
         }
         let target = GetEventDispatcherTarget()

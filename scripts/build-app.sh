@@ -11,6 +11,8 @@ swift build --configuration release --arch arm64 --disable-sandbox \
 APP="$BUILD_ROOT/StudyTimer.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BUILD_ROOT/build/release/StudyTimer" "$APP/Contents/MacOS/StudyTimer"
+# Keep the unstripped executable and dSYM in the build folder for diagnosis.
+strip -x "$APP/Contents/MacOS/StudyTimer"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 cp -R Resources/en.lproj Resources/zh-Hans.lproj "$APP/Contents/Resources/"

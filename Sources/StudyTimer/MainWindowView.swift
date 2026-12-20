@@ -24,7 +24,7 @@ struct MainWindowView: View {
     let backup: () -> Void
     let csv: () -> Void
     let restore: () -> Void
-    private var light: Bool { model.preferences.lightInterface }
+    private var light: Bool { model.usesLight }
     private var language: Binding<AppLanguage> {
         Binding(get: { model.preferences.language.resolved() }, set: { model.preferences.language = $0 })
     }
@@ -52,14 +52,19 @@ struct MainWindowView: View {
             tab(.settings, tr("设置", "Settings"), "gearshape")
             Spacer(minLength: 0)
             HStack(spacing: 10) {
-                Button { model.preferences.lightInterface.toggle() } label: {
+                Button {
+                    var next = model.preferences
+                    next.lightInterface = !light
+                    next.options.systemAppearance = false
+                    model.preferences = next
+                } label: {
                     Image(systemName: light ? "moon" : "sun.max").frame(width: 27, height: 29)
                 }.buttonStyle(HoverButtonStyle()).help(tr("切换主窗口深浅外观", "Toggle window appearance"))
                     .accessibilityLabel(tr("切换主窗口深浅外观", "Toggle window appearance"))
                 HoverSegments(title: tr("语言", "Language"), selection: language,
                               items: [(.chinese, "中文"), (.english, "EN")]).frame(width: 96)
             }.frame(width: 164, alignment: .trailing)
-        }.padding(.horizontal, 20).frame(height: 57)
+        }.padding(.horizontal, 20).frame(height: 48)
     }
     var body: some View {
         VStack(spacing: 0) {
@@ -74,6 +79,7 @@ struct MainWindowView: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(light ? Color(white: 0.965) : Color(red: 0.1, green: 0.115, blue: 0.133))
             .tint(light ? StudyStyle.pine : Color(red: 0.1, green: 0.61, blue: 0.53))
+            .environment(\.recordPalette, model.preferences.options.palette)
             .environment(\.locale, AppLanguage.locale)
             .environment(\.colorScheme, light ? .light : .dark)
     }
@@ -86,11 +92,11 @@ struct WindowFooter: View {
         Divider()
         HStack(spacing: 8) {
             Image(systemName: "info.circle")
-            Text(model.isVerification ? tr("隔离验证记录", "Test data") :
+            Text(model.isVerification ? tr("预览版 · 独立数据，正式记录不受影响", "Preview · Separate from your study history") :
                     tr("学习记录保存在本机，凌晨 04:00 开始新的学习日。", "Saved on this Mac. A new study day starts at 04:00."))
             Spacer()
             Button(tr("打开悬浮计时器", "Show Floating Timer")) { model.showFloatingControls?() }
                 .buttonStyle(HoverButtonStyle(inset: 8, height: 28)).foregroundStyle(StudyStyle.accent(scheme))
-        }.padding(.horizontal, 24).frame(height: 38).foregroundStyle(.secondary)
+        }.padding(.horizontal, 24).frame(height: 33).foregroundStyle(.secondary)
     }
 }

@@ -188,6 +188,28 @@ public final class TimerEngine {
         return TimerUpdate(state: state, interval: settled?.interval)
     }
 
+    /// Only a verified, recent, clean update may continue an existing timer row.
+    /// Ordinary launches, explicit pauses and clock recovery never use this path.
+    public func continueAfterUpdate(_ row: StudyInterval) -> TimerUpdate? {
+        let now = time.date
+        guard state.status == .paused, !state.isBreak, state.pauseReason == nil, state.pausedAt == nil,
+              !settledOnLoad, recoveredAt == nil, now < nextStudyDayBoundary,
+              row.source == "timer", row.duration > 0, row.start >= calendar.dayStart(for: now),
+              let saved = state.savedThrough, abs(saved.timeIntervalSince(row.end)) < 0.00001,
+              let checkpoint = state.checkpoint, abs(checkpoint.timeIntervalSince(saved)) < 0.5,
+              now >= checkpoint, now >= row.end, now.timeIntervalSince(row.end) <= 30,
+              state.elapsed + 0.001 >= row.duration else { return nil }
+        let carried = max(0, state.elapsed - row.duration)
+        // The active interval already has a checkpoint in SQLite. Reuse its id
+        // and resume the monotonic clock from that interval's original start.
+        state.elapsed = carried
+        state.status = .running
+        state.activeID = row.id
+        state.activeStart = row.start
+        anchor = time.continuousSeconds - now.timeIntervalSince(row.start)
+        return self.checkpoint()
+    }
+
     private func beginSegment() {
         state.status = .running; state.activeStart = time.date; state.activeID = UUID()
         state.checkpoint = time.date; state.checkpointElapsed = state.elapsed

@@ -15,6 +15,7 @@ struct DayStudyRings: View {
     var highlightedID: UUID?
     var selection: Binding<StudyInterval>?
     var locksDuration = false
+    var currentDate: () -> Date = { Date() }
     var onSelect: ((StudyInterval) -> Void)?
     var onVacantTime: ((Date) -> Void)?
     var onDragEnded: ((Date) -> Void)?
@@ -31,7 +32,7 @@ struct DayStudyRings: View {
                     StudyRing(clock: clock, ring: ring, intervals: intervals,
                               compact: compact, activeID: activeID, liveReadout: liveReadout,
                               clockReadout: clock.day == today ? clockReadout : nil, selection: selection,
-                              highlightedID: highlightedID, locksDuration: locksDuration,
+                              highlightedID: highlightedID, locksDuration: locksDuration, currentDate: currentDate,
                               onSelect: onSelect, onVacantTime: onVacantTime, onDragEnded: onDragEnded,
                               onRecordHover: onRecordHover, previewAt: previewAt)
                         .frame(width: size, height: size)
@@ -121,6 +122,7 @@ private struct StudyRing: View {
     let selection: Binding<StudyInterval>?
     let highlightedID: UUID?
     let locksDuration: Bool
+    let currentDate: () -> Date
     let onSelect: ((StudyInterval) -> Void)?
     let onVacantTime: ((Date) -> Void)?
     let onDragEnded: ((Date) -> Void)?
@@ -137,13 +139,18 @@ private struct StudyRing: View {
     private var lineWidth: CGFloat { compact ? 9 : 15 }
     private var space: String { "study-clock-\(ring)" }
     private var markers: [Int] { StudyDayPart.markerMinutes(onRing: ring) }
+    @Environment(\.recordPalette) private var palette
+    @Environment(\.colorScheme) private var ringScheme
+    private func paint(_ index: Int) -> AnyShapeStyle {
+        if palette == .daylight { return AnyShapeStyle(gradient) }
+        return AnyShapeStyle(palette.color(index, hour: 12, scheme: ringScheme))
+    }
     private var gradient: AngularGradient {
         // Each half keeps its own endpoint colors at the four-o'clock seam.
         let first = 4 + lower / 3600, last = first + 12
         let hours = [first] + StudyDayPalette.stops.map(\.hour).filter { $0 > first && $0 < last } + [last]
         let stops = hours.map { hour -> Gradient.Stop in
-            let (r, g, b) = StudyDayPalette.rgb(at: hour)
-            return .init(color: Color(red: r, green: g, blue: b), location: (hour - first) / 12)
+            return .init(color: RecordPalette.daylight.color(0, hour: hour, scheme: ringScheme), location: (hour - first) / 12)
         }
         return AngularGradient(gradient: Gradient(stops: stops), center: .center,
                                startAngle: .degrees(30), endAngle: .degrees(390))
@@ -186,7 +193,7 @@ private struct StudyRing: View {
                 }
                 if let liveReadout {
                     LiveRingArc(readout: liveReadout, clock: clock, ring: ring, inset: inset,
-                                lineWidth: lineWidth, radius: radius, gradient: AnyShapeStyle(StudyStyle.tone(intervals.count)), highlightedID: highlightedID)
+                                lineWidth: lineWidth, radius: radius, gradient: paint(intervals.count), highlightedID: highlightedID)
                 }
                 if let selection, let range = clock.clippedOffsets(selection.wrappedValue, ring: ring)
                     ?? dragState.flatMap({ clock.clippedOffsets($0.original, ring: ring) }) {
@@ -278,6 +285,8 @@ private struct StudyRing: View {
         guard selection == nil else { return false }
         let entry = intervals[index]
         let clearance = (lineWidth + 2) * StudyClock.halfDay / (2 * Double.pi * radius)
+        if palette == .daylight, let span = clock.clippedOffsets(entry, ring: ring),
+           span.lowerBound - lower < clearance / 2 || upper - span.upperBound < clearance / 2 { return false }
         if index > 0 && entry.start.timeIntervalSince(intervals[index - 1].end) < clearance { return false }
         let next = index + 1 < intervals.count ? intervals[index + 1].start : liveReadout?.interval?.start
         return next.map { $0.timeIntervalSince(entry.end) >= clearance } ?? true
@@ -285,7 +294,7 @@ private struct StudyRing: View {
 
     private func recordArc(_ entry: StudyInterval, index: Int, range: ClosedRange<Double>, radius: CGFloat) -> some View {
         StudyArcStroke(range: range, radius: radius, inset: inset, lineWidth: lineWidth,
-                       paint: AnyShapeStyle(StudyStyle.tone(index)), extendCaps: canExtend(index, radius: radius),
+                       paint: paint(index), extendCaps: canExtend(index, radius: radius),
                        selected: highlightedID == entry.id)
             .contentShape(ClockArc(range: range, inset: inset).stroke(style: StrokeStyle(lineWidth: lineWidth + 10)))
             .onTapGesture { if entry.id != activeID { onSelect?(entry) } }
@@ -441,7 +450,7 @@ private struct StudyRing: View {
                 .accessibilityAdjustableAction { direction in
                     guard let selection else { return }
                     let delta: Double = direction == .increment ? 60 : -60
-                    selection.wrappedValue = StudyClock.adjusted(selection.wrappedValue, target: target, seconds: delta, fine: false)
+                    selection.wrappedValue = StudyClock.adjusted(selection.wrappedValue, target: target, seconds: delta, fine: false, latest: currentDate())
                 }
                 .opacity(visible ? 1 : 0.45)
                 .position(p)
@@ -453,7 +462,7 @@ private struct StudyRing: View {
         let fine = key.modifiers.contains(.option)
         let forward = key.key == .rightArrow || key.key == .upArrow
         selection.wrappedValue = StudyClock.adjusted(selection.wrappedValue, target: target,
-                                                     seconds: (forward ? 1 : -1) * (fine ? 1 : 60), fine: fine)
+                                                     seconds: (forward ? 1 : -1) * (fine ? 1 : 60), fine: fine, latest: currentDate())
         let date = target == .end ? selection.wrappedValue.end.addingTimeInterval(-0.001) : selection.wrappedValue.start
         onDragEnded?(date)
         return .handled
@@ -474,8 +483,15 @@ private struct StudyRing: View {
                 }
                 // The original ring remains the gesture's coordinate origin when the endpoint changes rings.
                 state.tracker.update(angle: angle(value.location), fine: fine)
-                selection.wrappedValue = StudyClock.adjusted(state.original, target: state.target,
-                                                              seconds: state.tracker.seconds, fine: fine)
+                let limit = currentDate()
+                let result = StudyClock.adjusted(state.original, target: state.target,
+                                                  seconds: state.tracker.seconds, fine: fine, latest: limit)
+                selection.wrappedValue = result
+                if result.end == limit && state.target != .start {
+                    // Release accumulated overshoot so reversing the pointer works immediately.
+                    state.original = result
+                    state.tracker = ClockDrag(angle: angle(value.location))
+                }
                 dragState = state
             }
             .onEnded { _ in
@@ -577,7 +593,7 @@ struct IntervalEditor: View {
                               durationInput = nil
                               editingDuration = false
                               error = nil
-                          }), locksDuration: pending != nil, onDragEnded: { focus in
+                          }), locksDuration: pending != nil, currentDate: { model.now }, onDragEnded: { focus in
                 let calendar = model.studyCalendar
                 if focus < day || focus >= calendar.nextDay(day) { day = calendar.dayStart(for: focus) }
             })
@@ -614,25 +630,38 @@ struct IntervalEditor: View {
                 if !editing, let value = durationInput, (try? TimeInput.parse(value)) != nil { durationInput = nil }
             }
             .interactiveDismissDisabled(model.isMutating)
-            .onAppear { model.modalDepth += 1 }
-            .onDisappear { model.modalDepth = max(0, model.modalDepth - 1) }
     }
 
     private func timeCard(_ title: String, start: Bool) -> some View {
-        HStack(spacing: 8) {
-            Text(title).foregroundStyle(.secondary)
-            IntervalDateField(title: title, date: Binding(
-                get: { start ? interval.start : interval.end },
-                set: { changeTime($0, start: start) }
-            )).fixedSize()
+        let target: StudyClock.DragTarget = pending != nil ? .move : start ? .start : .end
+        let date = start ? interval.start : interval.end
+        return VStack(spacing: 6) {
+            Text(title).font(.callout).foregroundStyle(.secondary)
+            HStack(spacing: 7) {
+                ForEach([-1, 1], id: \.self) { direction in
+                    if direction == 1 {
+                        IntervalDateField(title: title, date: Binding(get: { start ? interval.start : interval.end },
+                            set: { changeTime($0, start: start) })).fixedSize()
+                    }
+                    TimeNudge(direction: direction, label: title) {
+                        let fine = NSEvent.modifierFlags.contains(.option)
+                        let next = StudyClock.adjusted(interval, target: target, seconds: Double(direction) * (fine ? 1 : 60),
+                                                       fine: true, latest: model.now)
+                        changeTime(start ? next.start : next.end, start: start)
+                    }
+                    .disabled(direction > 0 && date >= model.now && !start)
+                }
+            }
         }.frame(maxWidth: .infinity)
     }
 }
 
 // SwiftUI's macOS date picker omits seconds. AppKit supports them in the same keyboard-editable field.
-private struct IntervalDateField: NSViewRepresentable {
+struct IntervalDateField: NSViewRepresentable {
     let title: String
     @Binding var date: Date
+    var timeOnly = false
+    var limits: ClosedRange<Date>?
     @Environment(\.isEnabled) private var isEnabled
 
     @MainActor final class Coordinator: NSObject {
@@ -643,9 +672,11 @@ private struct IntervalDateField: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator($date) }
     func makeNSView(context: Context) -> NSDatePicker {
         let field = NSDatePicker()
-        field.datePickerStyle = .textFieldAndStepper
-        field.datePickerElements = [.yearMonthDay, .hourMinuteSecond]
-        field.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        field.datePickerStyle = .textField
+        field.datePickerElements = timeOnly ? [.hourMinuteSecond] : [.yearMonthDay, .hourMinuteSecond]
+        field.font = .monospacedDigitSystemFont(ofSize: timeOnly ? 18 : 13, weight: timeOnly ? .semibold : .regular)
+        field.minDate = limits?.lowerBound
+        field.maxDate = limits?.upperBound
         field.setAccessibilityLabel(title + tr("日期和时间", " date and time"))
         field.target = context.coordinator
         field.action = #selector(Coordinator.changed(_:))

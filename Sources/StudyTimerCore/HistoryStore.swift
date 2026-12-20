@@ -22,7 +22,7 @@ public struct Backup: Codable, Sendable {
               timer.checkpointElapsed >= 0,
               !timer.isBreak || timer.target == 300,
               timer.target.map({ $0.isFinite && $0 > 0 && $0 <= 31_536_000 && timer.elapsed <= $0 && timer.checkpointElapsed <= $0 }) ?? true,
-              preferences.glassOpacity.isFinite, (0...1).contains(preferences.glassOpacity),
+              preferences.options.valid, preferences.glassOpacity.isFinite, (0...1).contains(preferences.glassOpacity),
               (100...800).contains(preferences.windowWidth), (38...400).contains(preferences.windowHeight),
               preferences.windowX.map(\.isFinite) ?? true, preferences.windowY.map(\.isFinite) ?? true,
               Set(ids).count == ids.count,
@@ -358,6 +358,16 @@ public final class HistoryStore {
                              end: Date(timeIntervalSince1970: sqlite3_column_double(s, 1)), source: String(cString: source))
     }
     public func apply(_ change: RecordChange, now: Date = Date()) throws {
+        try apply([change], now: now)
+    }
+
+    public func apply(_ changes: [RecordChange], now: Date = Date()) throws {
+        try transaction {
+            for change in changes { try applyInsideTransaction(change, now: now) }
+        }
+    }
+
+    private func applyInsideTransaction(_ change: RecordChange, now: Date) throws {
         guard change.before != nil || change.after != nil,
               [change.before?.id, change.after?.id, change.pendingBefore?.id, change.pendingAfter?.id]
                 .compactMap({ $0 }).allSatisfy({ $0 == change.id }),
@@ -365,28 +375,26 @@ public final class HistoryStore {
               change.after == nil || change.pendingAfter == nil else {
             throw StudyError.invalidInterval
         }
-        try transaction {
-            let current = try interval(id: change.id)
-            let matches: Bool
-            if let current, let before = change.before {
-                matches = current.id == before.id && current.source == before.source &&
-                    abs(current.start.timeIntervalSince(before.start)) < 0.000001 &&
-                    abs(current.end.timeIntervalSince(before.end)) < 0.000001
-            } else { matches = current == nil && change.before == nil }
-            guard matches else { throw StudyError.storage(tr("记录已经变化，请重新打开后再试", "The session changed. Reopen it and try again")) }
-            guard try pending(where: change.id).first == change.pendingBefore else {
-                throw StudyError.storage(tr("待校对记录已经变化", "The session awaiting review has changed"))
-            }
-            if let after = change.after {
-                if let original = change.pendingBefore, abs(after.duration - original.duration) > 0.000001 {
-                    throw StudyError.invalidInterval
-                }
-                try validateInDatabase(after, now: now); try write(after)
-            }
-            else { try delete(id: change.id) }
-            if let entry = change.pendingAfter { try writePending(entry) }
-            else if change.pendingBefore != nil { try removePending(change.id) }
+        let current = try interval(id: change.id)
+        let matches: Bool
+        if let current, let before = change.before {
+            matches = current.id == before.id && current.source == before.source &&
+                abs(current.start.timeIntervalSince(before.start)) < 0.000001 &&
+                abs(current.end.timeIntervalSince(before.end)) < 0.000001
+        } else { matches = current == nil && change.before == nil }
+        guard matches else { throw StudyError.storage(tr("记录已经变化，请重新打开后再试", "The session changed. Reopen it and try again")) }
+        guard try pending(where: change.id).first == change.pendingBefore else {
+            throw StudyError.storage(tr("待校对记录已经变化", "The session awaiting review has changed"))
         }
+        if let after = change.after {
+            if let original = change.pendingBefore, abs(after.duration - original.duration) > 0.000001 {
+                throw StudyError.invalidInterval
+            }
+            try validateInDatabase(after, now: now); try write(after)
+        }
+        else { try delete(id: change.id) }
+        if let entry = change.pendingAfter { try writePending(entry) }
+        else if change.pendingBefore != nil { try removePending(change.id) }
     }
     public func delete(id: UUID) throws {
         let s = try statement("DELETE FROM intervals WHERE id=?")

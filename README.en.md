@@ -6,22 +6,24 @@
 
 <p align="center">
   <strong>A floating study timer for Mac that stays in view while you work.</strong><br>
-  Count up or down, then see when you studied and how it added up. No account required. Your history stays on your Mac.
+  Count up or down, see your day on two clock rings and review a year of study on a heatmap.<br>No account required. Your history stays on your Mac.
 </p>
 
 <p align="center">
   <a href="https://github.com/Harry6400/study-timer/releases/latest/download/StudyTimer-macOS-arm64.dmg"><strong>Download for Mac · DMG</strong></a>　·　
   <a href="https://github.com/Harry6400/study-timer/releases/latest/download/StudyTimer-macOS-arm64.zip">Download ZIP</a>　·　
-  <a href="https://github.com/Harry6400/study-timer/releases/tag/v0.3.0">Release notes</a>　·　
+  <a href="https://github.com/Harry6400/study-timer/releases/tag/v0.3.1">Release notes</a>　·　
   <a href="https://github.com/Harry6400/study-timer/issues">Report an issue</a>
   <br>
-  <sub>v0.3.0　·　Apple Silicon (M-series) Mac　·　macOS 26 or later</sub>
+  <sub>v0.3.1　·　Apple Silicon (M-series) Mac　·　macOS 26 or later</sub>
 </p>
 
 <p align="center">
   <img src="docs/media/controls-en.png" width="380" alt="Choose Stopwatch, a quick timer or a custom duration">
   <img src="docs/media/pause-en.png" width="380" alt="A 25-minute timer paused with 19 minutes and 32 seconds remaining">
 </p>
+
+**New in v0.3.1**　[Yearly heatmap and weekly report](#study-review) · [Split and merge](#edit-a-session) · [Desktop widget](#adjust-the-floating-timer) · [Idle reminders](docs/media/settings-en.png)
 
 **First time here?** Click the left half to choose a duration and start timing. Click the right half to pause or resume. Open **Statistics** to see your day on a timeline.
 
@@ -32,6 +34,7 @@
   <a href="#review-a-day">Review a day</a>　·　
   <a href="#edit-a-session">Edit a session</a>　·　
   <a href="#trends-and-insights">Trends and insights</a>　·　
+  <a href="#study-review">Study review</a>　·　
   <a href="#faq">FAQ</a>
 </p>
 
@@ -42,7 +45,7 @@
 3. Click the **right half** to pause. Click again when you return. You can also use `⌃⇧⌘P` from another app.
 
 > [!IMPORTANT]
-> **Upgrading?** Export a full JSON backup before quitting the old version and replacing it. In v0.2.0, look for **完整备份** under **设置 → 学习数据**. In v0.3.0, use **Settings → Data → Back Up**. If short-session cleanup is enabled, launching the app permanently removes sessions under one minute from completed study days. You can turn this off in Data.
+> **Upgrading?** Export a JSON backup from **Settings → Data → Back Up** first. In v0.2.0, look for **完整备份** under **设置 → 学习数据**. Quit the old app to save and pause the timer, then replace it in Applications. StudyTimer keeps your local history and preferences. If short-session cleanup is enabled, StudyTimer permanently removes sessions shorter than one minute from past study days when it starts.
 
 <details>
 <summary><strong>macOS blocked the first launch?</strong> Check the signature and download</summary>
@@ -70,42 +73,61 @@ When a countdown ends, repeat it, start a new timer or take a five-minute break.
 
 ### Adjust the floating timer
 
-- Hover over a button to see its outline. Click **Today** to show or hide the daily total. Use the pin to keep the timer above other windows.
-- Drag the left half to move the timer or an edge to resize it. **Hide** or `Esc` closes the controls while the timer keeps running.
-- Change the three quick timers (1–180 minutes each) in **Settings → Appearance & Presets**. If you set a daily goal, you can show progress in the Today badge.
-- The sun or moon changes the main window's appearance independently of the floating timer. Click **Show Floating Timer** or press `⌘0` to return to the desktop controls.
+- Drag the left half to move the timer or an edge to resize it. Click **Today** to show or hide your total. Use the pin to keep the timer on top. Press `Esc` to close the controls while timing continues.
+- Click the menu bar timer for quick controls. Right-click or Control-click for the menu, where you can hide the floating timer, open Statistics or quit.
+- Under **Settings → Appearance & Presets**, enable edge snapping, fade the timer when the pointer comes near, or let both windows follow your Mac’s appearance. Clicking the sun or moon switches back to manual control.
+- Type a value or hold the minus or plus button to adjust any of the three [quick timers](docs/media/presets-en.png) from 1 to 180 minutes. Click **Show Floating Timer** or press `⌘0` to return to the controls.
 
-[View General settings](docs/media/settings-en.png)
+Enable **Show desktop widget** on the same page to see today’s total and the past seven days. Drag it to move it, click play to start or pause, or use the chart button to open Statistics. The widget runs while StudyTimer is open.
+
+<p align="center">
+  <img src="docs/media/widget-en.png" width="296" alt="Desktop widget with today's total, a seven-day chart and a play button">
+</p>
 
 ## Review a day
 
-Open **Statistics → Timeline** and choose a date from the calendar. The example below shows **4h 32m** across five sessions. Click a row for the exact start and end times.
+Open **Statistics → Timeline** and pick a date. The example below shows **8h 9m** across nine sessions. The left ring covers 04:00–16:00 and the right ring continues to 04:00 the next day. Hover over the **15:39–16:46** row to highlight both parts of that session.
 
-![Timeline showing the daily goal, calendar, two clock rings and five study sessions](docs/media/timeline-en.png)
+![Timeline with a calendar, daily goal, daylight-colored clock rings and nine sessions](docs/media/timeline-en.png)
 
-The left ring covers 04:00–16:00 and the right ring continues to 04:00 the next day. Hover over **15:40–16:45** and both purple arcs light up. They belong to the same session.
+Click the palette to choose **Cycle**, **Daylight** or **Coast**. Cycle rotates colors between sessions. Daylight is brighter during the day and darker at night. Coast uses blues and greens. On busy days, collapse the rings, sort newest first or click **Latest** to jump to your last session.
 
 ## Edit a session
 
-**Forgot to pause for 25 minutes?** Click the pencil beside the session. In this example, drag the end marker from 16:45 back to 16:20. Check that the duration changes from 65 to 40 minutes, then click **Save**. Typing a duration also updates the end time.
+**Walked away without pausing?** Turn on **Idle reminder** in [Settings → General](docs/media/settings-en.png) and choose an interval between 5 and 60 minutes. When you return, keep timing if you were reading on paper, or choose **Pause and review**. Only saving an edit shortens the session. This option is off by default and reads only the system’s idle duration.
 
-![Editing a session that crosses 16:00 with one endpoint on each ring](docs/media/editor-en.png)
+**Counted an extra 25 minutes?** Click the pencil beside the session. Drag the end marker from 16:46 to 16:21 to shorten the session from 67 to 42 minutes. You can also type a duration or use the minus and plus buttons beside either time. Hold Option for one-second adjustments.
 
-- **Missed a session?** Click a gap on a ring or choose **Add Session**.
-- **Wrong time of day?** Drag the whole arc. Hold Option for adjustments down to the second.
-- **Made a mistake?** Undo with `⌘Z` or redo with `⇧⌘Z`. StudyTimer keeps up to 20 edits while the app is running. Pause before editing an active session.
+![Editing a session across 16:00 with a handle on each ring and minus and plus buttons for each time](docs/media/editor-en.png)
+
+- **Missed a session?** Click a gap on either ring or choose **Add Session**. Drag the whole arc to shift it without changing its length. The end marker stops at the current time.
+- **Switched tasks mid-session?** Expand a row or right-click it and choose **Split**. Drag the divider to preview the two durations, or choose **Halve**.
+- **Paused by mistake?** Select **Merge with next** on the earlier session. The orange stripes show the gap that will count toward study time. In the example, the two sessions total 1h 51m. Including the 1h 49m gap brings the total to 3h 40m. Leave the sessions separate if you took a break.
+
+<p align="center">
+  <a href="docs/media/split-en.png"><img src="docs/media/split-en.png" width="410" alt="Dividing a 67-minute session into 45m 19s and 21m 41s"></a>
+  <a href="docs/media/merge-en.png"><img src="docs/media/merge-en.png" width="410" alt="Orange stripes mark the 1h 49m gap that merging would add"></a>
+</p>
+
+Undo a split or merge in one step with `⌘Z`. Redo with `⇧⌘Z`. StudyTimer keeps the last 20 edits while the app is running. Pause before editing an active session.
 
 ## Trends and insights
 
-Choose **Last 7 Days**, **This Week** or **Month**. A dashed line marks your daily goal if you set one. Goals are off by default on a fresh install. Hover over a bar to see that day's sessions below the chart, or click it to open the timeline.
+Choose **Last 7 Days**, **This Week** or **Month**. The dashed line follows the goal in effect each day. Hover over a bar to see the sessions below, or click to open that date on the timeline. Your selection stays in place when you switch back.
 
-![Monthly study time with the selected day's clock rings and sessions](docs/media/trends-en.png)
+![Light mode monthly chart with December 19 selected and its nine sessions below](docs/media/trends-en.png)
 
-**When do you study most?** Open **Insights**. In this example, mornings account for 79% of the 33h 25m logged over seven days. You can also see your longest session, how often you reached your goal and how this period compares with the previous one.
+Open [Insights](docs/media/insights-en.png) for a breakdown by time of day, days on target and your longest session. In the example, mornings account for 34.8% of the 32h 35m logged over seven days. Daily averages include days without sessions and exclude future dates. Gaps include all time between consecutive sessions on the same study day.
 
-![Insights showing study time by time of day over the last seven days](docs/media/insights-en.png)
+## Study review
 
-Daily averages include days without sessions and exclude future dates. Gaps count all time between consecutive sessions on the same study day, including meals and classes.
+In **Statistics → Review**, choose a year, a term, a custom date range or all your history. In **Year**, each heatmap square represents one day. Click it to see that day’s timeline. **Term** starts in February or August by default. Adjust the dates to match your academic calendar.
+
+![Yearly heatmap, study patterns, personal records, weekly comparison and current goals](docs/media/review-en.png)
+
+- **When do I usually study?** See the median first start and last finish across active days, plus the median session length. Personal records include your longest day, longest session and longest streak of meeting your daily goal.
+- **How does this week compare?** The weekly report compares both weeks up to the same day and time. Here, 32h 35m this week versus 32h 16m last week puts you 19 minutes ahead. The weekly report and current goals always show the current period.
+- **Will a new goal change past results?** Open [Goal](docs/media/goals-en.png) to set daily, weekly and monthly targets. Type a duration or adjust it in 15- or 30-minute steps. Changes take effect at 04:00 on the current study day, Monday of this week or the first of this month. Earlier goals stay in place. Your previous daily goal applies until the first change. Days without a goal are excluded from the goal count. Goals are off by default on a fresh install.
 
 ## FAQ
 
@@ -153,7 +175,14 @@ The local database lives at `~/Library/Application Support/StudyTimer/history.sq
 | `⌘Z` / `⇧⌘Z` | Undo or redo |
 | `←` / `→` and Return | Choose and open a day when the trend chart has focus |
 
-Choose `⌥⌘T`, `⌃⌥S` or Off in **Settings → General**. If another app has the shortcut, use the right half of the timer. Global timer shortcuts are disabled while editing a session or confirming a change.
+In **Settings → General**, click **Record** and press your preferred combination. Press `Esc` to cancel. StudyTimer flags reserved shortcuts and conflicts. You can also choose `⌥⌘T`, `⌃⌥S` or Off. Global shortcuts are temporarily disabled while editing or confirming a change.
+
+</details>
+
+<details>
+<summary><strong>How do I check for updates? Does StudyTimer upload my history?</strong></summary>
+
+Click **Check for Updates** at the bottom of **Settings → General** to query GitHub for the latest public release. This request does not include study records. StudyTimer never downloads or installs updates automatically.
 
 </details>
 
@@ -169,7 +198,9 @@ cd study-timer
 ./scripts/build-app.sh
 ```
 
-The build script prints the app path. Set `STUDYTIMER_BUILD_ROOT` to choose a build directory. To try the English controls with an isolated, empty database, substitute the printed app path below.
+The build script prints the app path. Set `STUDYTIMER_BUILD_ROOT` to choose a build directory. Run `./scripts/build-preview.sh` for a separate preview in `dist/` with sample data in `.runtime/preview-031/`. It checks for shortcut conflicts without registering a global shortcut.
+
+To try the English controls with an isolated, empty database, substitute the printed app path below.
 
 ```sh
 open -n /path/to/StudyTimer.app --args --data-directory "$(mktemp -d)" --english --controls
@@ -181,6 +212,6 @@ Run `./scripts/package-release.sh` to build and verify the DMG, ZIP and SHA-256 
 
 ---
 
-<sub>Screenshots show StudyTimer v0.3.0 with isolated sample data.</sub>
+<sub>Screenshots show StudyTimer v0.3.1 with isolated sample data. Preview mode only checks shortcut conflicts. The installed app registers your chosen global shortcut on launch.</sub>
 
 [MIT License](LICENSE) © 2026 Harry6400

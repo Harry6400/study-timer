@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 
 // Normalized artwork for both the menu's small mark and the Finder icon.
 func paint(_ pixels: Int) {
@@ -87,15 +88,28 @@ let destination = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: tr
 try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
 for size in [16, 32, 128, 256, 512] {
     for scale in [1, 2] {
+        // Use high precision for the gradients, then round once to PNG8 channels.
+        // Direct 8-bit shading adds dithering that dominates the large icon sizes.
         let pixels = size * scale
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            bitsPerSample: pixels >= 128 ? 16 : 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
         paint(pixels)
         NSGraphicsContext.restoreGraphicsState()
         let name = "icon_\(size)x\(size)\(scale == 2 ? "@2x" : "").png"
-        try bitmap.representation(using: .png, properties: [:])!.write(to: destination.appendingPathComponent(name))
+        let file = destination.appendingPathComponent(name)
+        let writer = CGImageDestinationCreateWithURL(file as CFURL, "public.png" as CFString, 1, nil)!
+        let options = [kCGImagePropertyPNGDictionary: [kCGImagePropertyPNGCompressionFilter: 248]]
+        var image = bitmap.cgImage!
+        if pixels >= 128 {
+            let ctx = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: pixels * 4,
+                              space: image.colorSpace!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: pixels, height: pixels))
+            image = ctx.makeImage()!
+        }
+        CGImageDestinationAddImage(writer, image, options as CFDictionary)
+        precondition(CGImageDestinationFinalize(writer))
     }
 }

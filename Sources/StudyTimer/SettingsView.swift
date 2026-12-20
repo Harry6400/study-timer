@@ -101,14 +101,31 @@ struct SettingsView: View {
             if let loginError { Text(loginError).foregroundStyle(.red).font(.caption) }
             Divider()
             row(tr("开始、暂停或继续", "Start, pause or resume"), "keyboard") {
-                Picker(tr("开始、暂停或继续", "Start, pause or resume"), selection: $model.preferences.shortcut) {
-                    ForEach(ShortcutChoice.allCases, id: \.self) { Text($0.label).tag($0) }
-                }.labelsHidden().frame(width: 135)
+                ShortcutRecorder(model: model)
+            }
+            if model.isVerification {
+                Text(tr("预览版只检测快捷键冲突，不接管正式版的快捷键。", "Preview checks for conflicts without registering a global shortcut."))
+                    .foregroundStyle(.secondary).font(.caption)
             }
             if model.shortcutUnavailable {
                 Text(tr("快捷键不可用，请换一个组合。", "Shortcut unavailable. Choose another combination."))
                     .foregroundStyle(.orange).font(.caption)
             }
+        }
+        group(tr("忘记暂停提醒", "Idle reminder")) {
+            row(tr("无操作后返回时询问", "Ask when I return after"), "person.crop.circle.badge.clock") {
+                Picker(tr("无操作时长", "Idle time"), selection: $model.preferences.options.idleMinutes) {
+                    Text(tr("关闭", "Off")).tag(0)
+                    ForEach([5,10,15,20,30,45,60], id: \.self) { n in
+                        Text(tr("\(n) 分钟", "\(n) min")).tag(n)
+                    }
+                }
+                // AppKit caches the selected item's title when the numeric tag stays the same.
+                .id(model.preferences.language.resolved())
+                .labelsHidden().frame(width: 114)
+            }
+            Text(tr("只读取系统空闲时长，继续计时直到你确认暂停。", "Uses system idle time only. Timing continues until you confirm."))
+                .font(.caption).foregroundStyle(.secondary)
         }
         group(tr("自动暂停", "Auto-pause")) {
             option(tr("息屏或电脑休眠时", "When the display or Mac sleeps"), "moon.zzz", isOn: $model.preferences.pauseOnSleep)
@@ -129,20 +146,37 @@ struct SettingsView: View {
                 }
             }
         }
+        group(tr("版本", "Version")) { UpdateCheck() }
     }
 
     @ViewBuilder private var appearance: some View {
+        group(tr("外观", "Appearance")) {
+            option(tr("跟随系统深浅色", "Follow system appearance"), "circle.lefthalf.filled", isOn: $model.preferences.options.systemAppearance)
+            Divider()
+            row(tr("记录配色", "Session colors"), "paintpalette") {
+                HoverSegments(title: tr("记录配色", "Session colors"), selection: $model.preferences.options.palette,
+                              items: RecordPalette.allCases.map { ($0, $0.title) }).frame(width: 255)
+            }
+            Divider()
+            option(tr("显示桌面小组件", "Show desktop widget"), "rectangle.on.rectangle", isOn: $model.preferences.options.widget)
+            Text(tr("随应用运行，拖动可移动，点击图表按钮查看统计。", "Runs with the app. Drag to move or click the chart for statistics."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
         group(tr("悬浮窗", "Floating timer")) {
             row(tr("外观", "Theme"), "circle.lefthalf.filled") {
                 HoverSegments(title: tr("外观", "Theme"), selection: $model.preferences.theme,
-                              items: TimerTheme.allCases.map { ($0, $0.title) }).frame(width: 224)
+                              items: TimerTheme.allCases.map { ($0, $0.title) }).frame(width: 224).disabled(model.preferences.options.systemAppearance)
             }
-            if model.preferences.theme == .glass {
+            if model.preferences.theme == .glass && !model.preferences.options.systemAppearance {
                 Divider()
                 row(tr("玻璃深浅", "Glass opacity"), "drop") {
                     Slider(value: $model.preferences.glassOpacity, in: 0.15...0.85).frame(width: 190)
                 }
             }
+            Divider()
+            option(tr("拖到屏幕边缘时吸附", "Snap to screen edges"), "arrow.up.left.and.down.right.and.arrow.up.right.and.down.left", isOn: $model.preferences.options.snap)
+            Divider()
+            option(tr("指针靠近时淡化", "Fade when pointer is near"), "cursorarrow.rays", isOn: $model.preferences.options.fade)
             Divider()
             option(tr("始终置顶", "Always on top"), "pin", isOn: $model.preferences.alwaysOnTop)
             Divider()
@@ -157,15 +191,9 @@ struct SettingsView: View {
         group(tr("快捷时长（分钟）", "Quick timers (minutes)")) {
             HStack {
                 ForEach(0..<3, id: \.self) { i in
-                    HStack {
-                        TextField(tr("分钟", "Minutes"), value: Binding(
-                            get: { model.preferences.presets[i] },
-                            set: { model.preferences.presets[i] = min(180, max(1, $0)) }
-                        ), format: .number)
-                            .labelsHidden().frame(width: 50).multilineTextAlignment(.trailing)
-                        Stepper(tr("预设", "Preset") + " \(i + 1)", value: $model.preferences.presets[i], in: 1...180)
-                            .labelsHidden()
-                    }.frame(maxWidth: .infinity)
+                    TimeNumber(label: tr("预设", "Preset") + " \(i + 1)", unit: tr("分钟", "minute"),
+                               value: $model.preferences.presets[i], range: 1...180)
+                        .frame(maxWidth: .infinity)
                     if i < 2 { Divider().frame(height: 20) }
                 }
             }.padding(.vertical, 6)

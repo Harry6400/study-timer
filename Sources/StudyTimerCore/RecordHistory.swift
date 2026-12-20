@@ -17,17 +17,22 @@ public struct RecordChange: Equatable, Sendable {
 }
 
 public struct RecordHistory: Sendable {
-    private var undoStack: [RecordChange] = []
-    private var redoStack: [RecordChange] = []
+    private var undoStack: [[RecordChange]] = []
+    private var redoStack: [[RecordChange]] = []
     public let limit: Int
     public init(limit: Int = 20) { self.limit = max(1, limit) }
-    public var undo: RecordChange? { undoStack.last }
-    public var redo: RecordChange? { redoStack.last }
+    public var undo: RecordChange? { undoStack.last?.first }
+    public var redo: RecordChange? { redoStack.last?.first }
+    public var undoBatch: [RecordChange]? { undoStack.last }
+    public var redoBatch: [RecordChange]? { redoStack.last }
     public var undoCount: Int { undoStack.count }
     public var redoCount: Int { redoStack.count }
     public mutating func record(_ change: RecordChange) {
-        guard change.before != change.after else { return }
-        undoStack.append(change)
+        record([change])
+    }
+    public mutating func record(_ changes: [RecordChange]) {
+        guard changes.contains(where: { $0.before != $0.after }) else { return }
+        undoStack.append(changes)
         if undoStack.count > limit { undoStack.removeFirst(undoStack.count - limit) }
         redoStack.removeAll()
     }
@@ -35,8 +40,8 @@ public struct RecordHistory: Sendable {
     public mutating func didUndo() { if let change = undoStack.popLast() { redoStack.append(change) } }
     public mutating func didRedo() { if let change = redoStack.popLast() { undoStack.append(change) } }
     public mutating func discardChanges(for ids: Set<UUID>) {
-        undoStack.removeAll { ids.contains($0.id) }
-        redoStack.removeAll { ids.contains($0.id) }
+        undoStack.removeAll { $0.contains { ids.contains($0.id) } }
+        redoStack.removeAll { $0.contains { ids.contains($0.id) } }
     }
     public mutating func clear() { undoStack.removeAll(); redoStack.removeAll() }
 }

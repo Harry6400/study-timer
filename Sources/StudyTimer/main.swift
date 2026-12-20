@@ -19,6 +19,7 @@ import StudyTimerCore
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var model: AppModel!
+    private var preview = false
     private var floating: FloatingController!
     private var statusItem: NSStatusItem!
     private var pauseItem: NSMenuItem!
@@ -30,7 +31,14 @@ import StudyTimerCore
     private var lastMenuBarTimer: Bool?
     private var lastStatus: String?
     private var lastVisibility: Bool?
+    private var lastCombo: KeyCombo?
     private var lastShortcut: ShortcutChoice?
+    private var quickPanel: NSPopover?
+    private var statusMenu = NSMenu()
+    private let desktop = DesktopWidget()
+    private var idleWatch = IdleWatch()
+    private var idleReview: IdleReview?
+    private var observingAppearance: NSKeyValueObservation?
     private var lastLanguage: AppLanguage?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -41,6 +49,11 @@ import StudyTimerCore
         catch {
             alert(tr("无法打开学习记录", "Couldn’t open study history"), detail: error.localizedDescription); NSApp.terminate(nil); return
         }
+        preview = model.isVerification && Bundle.main.object(forInfoDictionaryKey: "StudyTimerDemo") as? Bool == true
+        if preview {
+            model.previewDay = model.studyCalendar.calendar.date(byAdding: .day, value: -1, to: model.studyDay)
+            model.preferences.statisticsLayout = .timeline
+        }
         if model.isVerification {
             if CommandLine.arguments.contains("--verification-light") { model.preferences.lightInterface = true }
             if CommandLine.arguments.contains("--english") { model.preferences.language = .english }
@@ -49,27 +62,36 @@ import StudyTimerCore
             if CommandLine.arguments.contains("--verification-month") { model.preferences.statisticsLayout = .trend }
         }
         if CommandLine.arguments.contains("--resume-after-update"), model.engine.state.status == .paused {
-            model.resumeAfterUpdate()
+            let row = CommandLine.arguments.drop(while: { $0 != "--continue-interval" }).dropFirst().first
+            model.resumeAfterUpdate(continuing: row.flatMap(UUID.init(uuidString:)))
         }
         refreshMenus()
-        floating = FloatingController(model: model)
+        floating = FloatingController(model: model, initiallyVisible: !preview)
         model.showFloatingControls = { [weak self] in self?.showTimer() }
         floating.showStatistics = { [weak self] in self?.showStatistics() }
         floating.showSettings = { [weak self] in self?.showSettings() }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         configureStatusMenu()
+        observingAppearance = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            Task { @MainActor in
+                guard let self, self.model.preferences.options.systemAppearance else { return }
+                self.model.objectWillChange.send()
+                self.update()
+            }
+        }
         model.onUpdate = { [weak self] in self?.update() }
         update()
         if CommandLine.arguments.contains("--timer") { showTimer() }
-        if CommandLine.arguments.contains("--statistics") { showStatistics() }
+        if preview || CommandLine.arguments.contains("--statistics") { showStatistics() }
         if verification && CommandLine.arguments.contains("--settings") { showSettings() }
         if verification && CommandLine.arguments.contains("--controls") { floating.toggleControls() }
         else if !verification { floating.showFirstUseHint() }
     }
     private func refreshMenus() {
-        if lastShortcut != model.preferences.shortcut {
+        if lastCombo != model.preferences.options.shortcut || lastShortcut != model.preferences.shortcut {
+            lastCombo = model.preferences.options.shortcut
             lastShortcut = model.preferences.shortcut
-            if !model.isVerification { pauseShortcut.register(model.preferences.shortcut) { [weak self] in self?.toggle() } }
+            if !model.isVerification { pauseShortcut.register(model.preferences.shortcut, combo: lastCombo) { [weak self] in self?.toggle() } }
             model.shortcutUnavailable = !model.isVerification && model.preferences.shortcut != .disabled && !pauseShortcut.isRegistered
         }
         lastLanguage = model.preferences.language
@@ -87,7 +109,68 @@ import StudyTimerCore
         _ = item(tr("设置…", "Settings…"), action: #selector(showSettings), menu: menu, shortcut: ",")
         menu.addItem(.separator())
         _ = item(tr("退出学习计时器", "Quit StudyTimer"), action: #selector(quit), menu: menu, shortcut: "q")
-        statusItem.menu = menu
+        statusMenu = menu
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(statusClicked)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+    }
+
+    @objc private func statusClicked() {
+        guard let button = statusItem.button else { return }
+        if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
+            quickPanel?.close()
+            statusMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
+            return
+        }
+        if let panel = quickPanel, panel.isShown { panel.close(); return }
+        guard model.modalDepth == 0 else { return }
+        let pop = NSPopover()
+        pop.behavior = .transient
+        let controls = ControlsView(model: model,
+            statistics: { [weak self] in self?.quickPanel?.close(); self?.showStatistics() },
+            settings: { [weak self] in self?.quickPanel?.close(); self?.showSettings() },
+            close: { [weak self] in self?.quickPanel?.close() })
+        pop.contentViewController = NSHostingController(rootView: controls)
+        pop.appearance = NSAppearance(named: model.floatingPreferences.theme == .light ? .aqua : .darkAqua)
+        quickPanel = pop
+        pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    }
+
+    private func checkIdle() {
+        let minutes = model.preferences.options.idleMinutes
+        guard minutes > 0 else { idleWatch = IdleWatch(); idleReview = nil; return }
+        guard let id = model.activeID else { idleWatch = IdleWatch(); return }
+        guard let input = CGEventType(rawValue: UInt32.max) else { return }
+        let seconds = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: input)
+        if let cutoff = idleWatch.sample(id: id, start: model.engine.state.activeStart, now: model.now, idle: seconds, minutes: minutes) {
+            idleReview = IdleReview(id: id, cutoff: cutoff, until: model.now)
+        }
+        guard let review = idleReview, model.shortcutEnabled, mainWindow?.attachedSheet == nil else { return }
+        idleReview = nil
+        guard review.id == id else { return }
+        DispatchQueue.main.async { [weak self] in self?.askAboutIdle(review) }
+    }
+
+    private func askAboutIdle(_ review: IdleReview) {
+        guard model.activeID == review.id, model.shortcutEnabled else { return }
+        let alert = NSAlert()
+        let duration = TimeInput.formatMinutes(review.until.timeIntervalSince(review.cutoff))
+        alert.messageText = tr("刚才的 \(duration) 没有操作电脑，还在学习吗？", "No activity for \(duration). Still studying?")
+        alert.informativeText = tr("可以继续计时，或先暂停并检查结束时间。只有保存修改才会缩短记录。",
+                                   "Keep timing or pause to check the end time. Only saving an edit shortens the session.")
+        alert.addButton(withTitle: tr("继续计时", "Keep timing"))
+        alert.addButton(withTitle: tr("暂停并检查", "Pause and review"))
+        model.modalDepth += 1
+        NSApp.activate(ignoringOtherApps: true)
+        let choice = alert.runModal()
+        model.modalDepth -= 1
+        guard choice == .alertSecondButtonReturn else { return }
+        if model.activeID == review.id { model.toggle() }
+        guard var row = model.index.record(id: review.id) else { return }
+        if review.cutoff > row.start && review.cutoff < row.end { row.end = review.cutoff }
+        model.preferences.statisticsLayout = .timeline
+        showStatistics()
+        model.correctionDraft = row
     }
     private func item(_ title: String, action: Selector, menu: NSMenu, shortcut: String = "") -> NSMenuItem {
         let value = NSMenuItem(title: title, action: action, keyEquivalent: shortcut)
@@ -95,7 +178,7 @@ import StudyTimerCore
     }
     private func pauseMenuTitle(_ title: String) -> String {
         guard model.preferences.shortcut != .disabled else { return title }
-        let hint = pauseShortcut.isRegistered ? model.preferences.shortcut.label : tr("快捷键不可用", "Shortcut unavailable")
+        let hint = model.isVerification ? tr("预览模式", "Preview") : pauseShortcut.isRegistered ? model.preferences.shortcutTitle : tr("快捷键不可用", "Shortcut unavailable")
         return tr("\(title)（\(hint)）", "\(title) (\(hint))")
     }
     private func configureMainMenu() {
@@ -122,18 +205,21 @@ import StudyTimerCore
     }
     private func update() {
         guard model != nil, statusItem != nil else { return }
-        if lastShortcut != model.preferences.shortcut || lastLanguage != model.preferences.language { refreshMenus() }
+        if lastCombo != model.preferences.options.shortcut || lastShortcut != model.preferences.shortcut || lastLanguage != model.preferences.language { refreshMenus() }
         if let mainWindow { applyAppearance(to: mainWindow) }
         floating.update()
+        desktop.update(model) { [weak self] in self?.showStatistics() }
+        checkIdle()
         if lastMenuBarTimer != model.preferences.menuBarTimer {
             statusItem.button?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
             statusItem.button?.image = model.preferences.menuBarTimer ? nil : NSImage(systemSymbolName: "timer", accessibilityDescription: tr("学习计时器", "StudyTimer"))
             lastMenuBarTimer = model.preferences.menuBarTimer
         }
-        let title = model.preferences.menuBarTimer ? model.engine.display : ""
+        let readout = model.preferences.menuBarTimer ? model.engine.display : ""
+        let title = preview ? tr("预览", "Preview") + (readout.isEmpty ? "" : " " + readout) : readout
         if statusItem.button?.title != title { statusItem.button?.title = title }
         if lastStatus != model.statusText {
-            statusItem.button?.toolTip = tr("学习计时器 · \(model.statusText)", "StudyTimer · \(model.statusText)")
+            statusItem.button?.toolTip = tr("学习计时器 · \(model.statusText) · 右键打开菜单", "StudyTimer · \(model.statusText) · Right-click for menu")
             let startsStopwatch = model.isReady || (model.engine.state.isBreak && model.engine.state.status == .completed)
             let pauseTitle = startsStopwatch ? tr("开始正计时", "Start Stopwatch") : model.isRunning ? tr("暂停计时", "Pause") : model.engine.state.status == .completed ? tr("重新开始", "Repeat") : tr("继续计时", "Resume")
             pauseItem.title = pauseMenuTitle(pauseTitle)
@@ -177,6 +263,7 @@ import StudyTimerCore
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) { pauseShortcut.unregister() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if preview { showStatistics(); return true }
         if !floating.panel.isVisible { floating.panel.orderFrontRegardless(); update() }
         showTimer(); return true
     }
@@ -188,7 +275,7 @@ import StudyTimerCore
         window.redoRecordAction = { [weak self] in self?.recordHistory(undo: false) }
         window.canUndoRecord = { [weak self] in self?.model.page == .statistics && self?.model.canUndo == true && self?.model.shortcutEnabled == true }
         window.canRedoRecord = { [weak self] in self?.model.page == .statistics && self?.model.canRedo == true && self?.model.shortcutEnabled == true }
-        window.title = "StudyTimer"
+        window.title = model.isVerification ? "StudyTimer  ·  Preview" : "StudyTimer"
         window.contentViewController = controller
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width: 780, height: 620)
@@ -199,7 +286,7 @@ import StudyTimerCore
         return window
     }
     private func applyAppearance(to window: NSWindow) {
-        let name: NSAppearance.Name = model.preferences.lightInterface ? .aqua : .darkAqua
+        let name: NSAppearance.Name = model.usesLight ? .aqua : .darkAqua
         if window.appearance?.name != name { window.appearance = NSAppearance(named: name) }
     }
     @objc private func showTimer() {

@@ -15,7 +15,7 @@ struct ControlsView: View {
     private var ready: Bool { model.isReady || state.pauseReason == .daySettlement }
     private var configuring: Bool { ready || choosing }
     private var finished: Bool { state.status == .completed }
-    private var light: Bool { model.preferences.theme == .light }
+    private var light: Bool { model.floatingPreferences.theme == .light }
     private var accent: Color { light ? Color(red: 0, green: 0.42, blue: 0.37) : Color(red: 0.29, green: 0.89, blue: 0.81) }
     private var paused: Bool { !configuring && state.status == .paused }
     private var indicator: Color { paused ? (light ? .brown : .orange) : accent }
